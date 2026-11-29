@@ -1,0 +1,11 @@
+# Compile the board and CAN backend directly from the main project.
+# Do not pull in the tester, its RTL services, or other peripherals.
+set(carmon_root "${CMAKE_CURRENT_LIST_DIR}/../../..")
+
+idf_component_register(
+    SRCS "ecu_sim.c"
+         "${carmon_root}/components/platform/esp32s3/board.c"
+         "${carmon_root}/components/platform/esp32s3/can_twai.c"
+    PRIV_INCLUDE_DIRS "${carmon_root}/components/platform/include"
+                      "${carmon_root}/components/carmon/include"
+    PRIV_REQUIRES esp_driver_gpio esp_driver_twai esp_timer freertos)
