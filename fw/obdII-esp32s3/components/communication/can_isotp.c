@@ -128,6 +128,11 @@ can_isotp_wait_stmin(int64_t last_cf, uint32_t stmin_us)
 {
 	int64_t remaining;
 
+	/* Short path for zero STmin */
+	if (stmin_us == 0) {
+		return;
+	}
+
 	for (;;) {
 		remaining = last_cf + stmin_us - esp_timer_get_time();
 		if (remaining <= 0) {
@@ -206,6 +211,7 @@ can_isotp_send(const can_isotp_addr_t *addr,
 	frame.msgSID.SID = addr->tx_id;
 	frame.msgEID.DLC = sizeof (frame.data);
 
+	/* Packet is small enough, send it as ISO-TP Single Frame */
 	if (ln <= CAN_ISOTP_SF_MAX_DATA) {
 		frame.data[0] = CAN_ISOTP_PCI_SF | ln;
 		(void)memcpy(&frame.data[1], data, ln);
