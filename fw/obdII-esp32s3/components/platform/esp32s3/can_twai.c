@@ -13,7 +13,14 @@
 #include "can_hal.h"
 #include "can_twai.h"
 
+#ifndef CAN_TWAI_RX_QUEUE_SIZE
 #define	CAN_TWAI_RX_QUEUE_SIZE	32
+#endif
+
+typedef struct {
+	can_frame_t frame;
+	uint32_t timestamp_us;
+} can_twai_rx_item_t;
 
 /*
  * Allow one outstanding transmission, including a completed request
@@ -36,7 +43,7 @@ static uint8_t can_twai_tx_data[8];
  */
 static StaticQueue_t can_twai_rx_queue_control;
 static uint8_t can_twai_rx_queue_storage[
-    CAN_TWAI_RX_QUEUE_SIZE * sizeof (can_frame_t)];
+    CAN_TWAI_RX_QUEUE_SIZE * sizeof (can_twai_rx_item_t)];
 static QueueHandle_t can_twai_rx_queue;
 static atomic_uint can_twai_rx_drop_count;
 
@@ -58,10 +65,12 @@ can_twai_on_rx_done(twai_node_handle_t node,
     const twai_rx_done_event_data_t *event, void *arg)
 {
 	BaseType_t task_woken = pdFALSE;
-	can_frame_t frame = { 0 };
+	int64_t timestamp_us;
+	can_twai_rx_item_t item = { 0 };
+	can_frame_t *frame = &item.frame;
 	twai_frame_t rx = {
-		.buffer = frame.data,
-		.buffer_len = sizeof (frame.data),
+		.buffer = frame->data,
+		.buffer_len = sizeof (frame->data),
 	};
 
 	(void)event;
@@ -75,25 +84,27 @@ can_twai_on_rx_done(twai_node_handle_t node,
 	 * Preserve the logical SID/EID layout expected by the
 	 * original CAN and OBD code.
 	 */
-	frame.msgEID.IDE = rx.header.ide;
-	frame.msgEID.RTR = rx.header.rtr;
-	frame.msgSID.SID = rx.header.ide ?
+	frame->msgEID.IDE = rx.header.ide;
+	frame->msgEID.RTR = rx.header.rtr;
+	frame->msgSID.SID = rx.header.ide ?
 	    rx.header.id >> 18 : rx.header.id;
-	frame.msgEID.EID = rx.header.ide ?
+	frame->msgEID.EID = rx.header.ide ?
 	    rx.header.id & 0x3ffff : 0;
 
 	/* Classic CAN carries at most eight data bytes. */
-	frame.msgEID.DLC = rx.header.dlc > sizeof (frame.data) ?
-	    sizeof (frame.data) : rx.header.dlc;
+	frame->msgEID.DLC = rx.header.dlc > sizeof (frame->data) ?
+	    sizeof (frame->data) : rx.header.dlc;
 
 	/*
 	 * Software receive timestamp: milliseconds, wrapping at 16 bits
 	 * to preserve the original CAN analyzer response format.
 	 */
-	frame.msgSID.CMSGTS =
-	    (uint32_t)(esp_timer_get_time() / 1000) & 0xffff;
+	timestamp_us = esp_timer_get_time();
+	item.timestamp_us = (uint32_t)timestamp_us;
+	frame->msgSID.CMSGTS =
+	    (uint32_t)(timestamp_us / 1000) & 0xffff;
 
-	if (xQueueSendFromISR(can_twai_rx_queue, &frame,
+	if (xQueueSendFromISR(can_twai_rx_queue, &item,
 	    &task_woken) != pdPASS) {
 		(void)atomic_fetch_add_explicit(&can_twai_rx_drop_count,
 		    1, memory_order_relaxed);
@@ -164,7 +175,7 @@ can_twai_create(int mode, uint32_t bitrate)
 
 	if (can_twai_rx_queue == NULL) {
 		can_twai_rx_queue = xQueueCreateStatic(
-		    CAN_TWAI_RX_QUEUE_SIZE, sizeof (can_frame_t),
+		    CAN_TWAI_RX_QUEUE_SIZE, sizeof (can_twai_rx_item_t),
 		    can_twai_rx_queue_storage,
 		    &can_twai_rx_queue_control);
 
@@ -202,6 +213,8 @@ can_twai_create(int mode, uint32_t bitrate)
  * Called from task context with exclusive access to CAN.
  * timeout_ms specifies the wait budget; zero means no waiting.
  * Positive waits are rounded up to whole FreeRTOS ticks.
+ * Optional timestamp_us receives the ISR microsecond clock modulo 2^32.
+ * CMSGTS remains the original 16-bit millisecond timestamp.
  *
  * Returns:
  *   0          A frame was received.
@@ -211,8 +224,10 @@ can_twai_create(int mode, uint32_t bitrate)
  *   ENODEV     The TWAI node or receive queue is unavailable.
  */
 int
-can_twai_receive(can_frame_t *frame, int timeout_ms)
+can_twai_receive_timed(can_frame_t *frame, uint32_t *timestamp_us,
+    int timeout_ms)
 {
+	can_twai_rx_item_t item;
 	TickType_t ticks;
 
 	if (frame == NULL || timeout_ms < 0) {
@@ -227,11 +242,22 @@ can_twai_receive(can_frame_t *frame, int timeout_ms)
 	ticks = (TickType_t)(((uint64_t)timeout_ms *
 	    configTICK_RATE_HZ + 999) / 1000);
 
-	if (xQueueReceive(can_twai_rx_queue, frame, ticks) != pdPASS) {
+	if (xQueueReceive(can_twai_rx_queue, &item, ticks) != pdPASS) {
 		return (timeout_ms == 0 ? EAGAIN : ETIMEDOUT);
 	}
 
+	*frame = item.frame;
+	if (timestamp_us != NULL)
+		*timestamp_us = item.timestamp_us;
+
 	return (0);
+}
+
+/* Preserve the original receive API for the logger and ECU simulator. */
+int
+can_twai_receive(can_frame_t *frame, int timeout_ms)
+{
+	return (can_twai_receive_timed(frame, NULL, timeout_ms));
 }
 
 /*

@@ -1,6 +1,6 @@
 /*********************************************************************
  *
- * Wi-Fi station connection and recovery after loss of the access point.
+ * Wi-Fi station connection/recovery and standalone access point.
  * All connection attempts and diagnostic output run in a task, not RTL.
  *
  *********************************************************************/
@@ -35,6 +35,7 @@
 static const char *wifi_tag = "carmon_wifi";
 static EventGroupHandle_t wifi_events;
 static esp_netif_t *wifi_station;
+static esp_netif_t *wifi_access_point;
 static atomic_bool wifi_connected;
 static atomic_uint_least32_t wifi_generation;
 static atomic_uint wifi_disconnect_reason;
@@ -170,7 +171,7 @@ wifi_init(const char *ssid, const char *password)
 	if (ssid_len == 0 || ssid_len > sizeof (config.sta.ssid) ||
 	    password_len < 8 || password_len > 63)
 		return ESP_ERR_INVALID_ARG;
-	if (wifi_events != NULL)
+	if (wifi_events != NULL || wifi_access_point != NULL)
 		return ESP_ERR_INVALID_STATE;
 
 	err = nvs_flash_init();
@@ -250,6 +251,102 @@ fail:
 	wifi_station = NULL;
 	wifi_events = NULL;
 	return err;
+}
+
+/* Publish AP availability without doing diagnostic output in sys_evt. */
+static void
+wifi_ap_event(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+	(void)arg;
+	(void)base;
+	(void)data;
+
+	if (id == WIFI_EVENT_AP_START || id == WIFI_EVENT_AP_STOP) {
+		atomic_store(&wifi_connected, id == WIFI_EVENT_AP_START);
+		atomic_fetch_add(&wifi_generation, 1);
+	}
+}
+
+/*
+ * Standalone access point for use away from a router. Shares the same
+ * availability/generation queries as station mode; initialize only one mode.
+ */
+esp_err_t
+wifi_ap_init(const char *ssid, const char *password)
+{
+	wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
+	wifi_config_t config = { 0 };
+	esp_event_handler_instance_t handler = NULL;
+	bool driver_initialized = false;
+	esp_err_t err;
+	size_t ssid_len, password_len;
+
+	if (ssid == NULL || password == NULL)
+		return (ESP_ERR_INVALID_ARG);
+	ssid_len = strlen(ssid);
+	password_len = strlen(password);
+	if (ssid_len == 0 || ssid_len > sizeof (config.ap.ssid) ||
+	    password_len < 8 || password_len > 63)
+		return (ESP_ERR_INVALID_ARG);
+	if (wifi_events != NULL || wifi_access_point != NULL)
+		return (ESP_ERR_INVALID_STATE);
+
+	err = nvs_flash_init();
+	if (err != ESP_OK)
+		return (err);
+	err = esp_netif_init();
+	if (err != ESP_OK)
+		return (err);
+	err = esp_event_loop_create_default();
+	if (err != ESP_OK && err != ESP_ERR_INVALID_STATE)
+		return (err);
+
+	wifi_access_point = esp_netif_create_default_wifi_ap();
+	if (wifi_access_point == NULL)
+		return (ESP_ERR_NO_MEM);
+	err = esp_wifi_init(&init);
+	if (err != ESP_OK)
+		goto fail;
+	driver_initialized = true;
+	err = esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
+	    wifi_ap_event, NULL, &handler);
+	if (err != ESP_OK)
+		goto fail;
+	err = esp_wifi_set_storage(WIFI_STORAGE_RAM);
+	if (err != ESP_OK)
+		goto fail;
+	err = esp_wifi_set_mode(WIFI_MODE_AP);
+	if (err != ESP_OK)
+		goto fail;
+
+	memcpy(config.ap.ssid, ssid, ssid_len);
+	memcpy(config.ap.password, password, password_len);
+	config.ap.ssid_len = ssid_len;
+	config.ap.channel = 1;
+	config.ap.max_connection = 2;
+	config.ap.authmode = WIFI_AUTH_WPA2_PSK;
+	err = esp_wifi_set_config(WIFI_IF_AP, &config);
+	memset(&config, 0, sizeof (config));
+	if (err != ESP_OK)
+		goto fail;
+	err = esp_wifi_start();
+	if (err != ESP_OK)
+		goto fail;
+
+	ESP_LOGI(wifi_tag, "Access point started: IP=192.168.4.1");
+	return (ESP_OK);
+
+fail:
+	if (handler != NULL)
+		esp_event_handler_instance_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID,
+		    handler);
+	if (driver_initialized)
+		esp_wifi_deinit();
+	esp_netif_destroy_default_wifi(wifi_access_point);
+	wifi_access_point = NULL;
+	atomic_store(&wifi_connected, false);
+	atomic_fetch_add(&wifi_generation, 1);
+	return (err);
 }
 
 bool

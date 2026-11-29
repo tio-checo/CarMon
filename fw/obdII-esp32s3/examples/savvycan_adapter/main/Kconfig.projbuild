@@ -1,0 +1,54 @@
+menu "SavvyCAN adapter"
+
+    choice SAVVYCAN_WIFI_MODE
+        prompt "Wi-Fi mode"
+        default SAVVYCAN_WIFI_AP
+
+        config SAVVYCAN_WIFI_AP
+            bool "Access point (Mac connects directly to the adapter)"
+
+        config SAVVYCAN_WIFI_STA
+            bool "Station (connect to a router or hotspot)"
+    endchoice
+
+    config SAVVYCAN_WIFI_SSID
+        string "Wi-Fi SSID"
+        default "CarMon-CAN"
+        help
+            Access point name, or the router SSID in station mode.
+            Must contain 1 to 32 bytes.
+
+    config SAVVYCAN_WIFI_PASSWORD
+        string "Wi-Fi password"
+        default ""
+        help
+            Set an 8 to 63 byte WPA2 passphrase before flashing.
+            The password is stored in the ignored local sdkconfig and
+            compiled into firmware. Do not commit sdkconfig or the binary.
+            An empty password leaves Wi-Fi stopped and reports an error.
+
+    choice SAVVYCAN_CAN_SPEED
+        prompt "CAN bitrate"
+        default SAVVYCAN_CAN_500K
+
+        config SAVVYCAN_CAN_125K
+            bool "125 kbit/s"
+        config SAVVYCAN_CAN_250K
+            bool "250 kbit/s"
+        config SAVVYCAN_CAN_500K
+            bool "500 kbit/s"
+        config SAVVYCAN_CAN_1M
+            bool "1 Mbit/s"
+    endchoice
+
+    config SAVVYCAN_CAN_BITRATE
+        int
+        default 125000 if SAVVYCAN_CAN_125K
+        default 250000 if SAVVYCAN_CAN_250K
+        default 1000000 if SAVVYCAN_CAN_1M
+        default 500000
+        help
+            The first adapter version has a fixed bitrate and always
+            remains passive, regardless of commands from SavvyCAN.
+
+endmenu

@@ -1,6 +1,6 @@
 /*********************************************************************
  *
- * Wi-Fi station connection.
+ * Wi-Fi station connection or standalone access point.
  *
  *********************************************************************/
 
@@ -19,11 +19,18 @@
  */
 extern esp_err_t wifi_init(const char *, const char *);
 
-/* TRUE when station has an IPv4 address; these queries do not block. */
+/*
+ * Start a WPA2 access point (192.168.4.1), without saving credentials to NVS.
+ * SSID must contain 1 to 32 bytes; password 8 to 63 bytes.
+ * Call once from a task, as an alternative to wifi_init().
+ */
+extern esp_err_t wifi_ap_init(const char *, const char *);
+
+/* True when station has IPv4, or the access point is started. Nonblocking. */
 extern bool wifi_is_connected(void);
 
 /*
- * Changes whenever connection is lost or an address is obtained.
+ * Changes on connection loss, obtaining an address, or AP start/stop.
  * Allows a transport to detect even a disconnect followed by a quick reconnect.
  */
 extern uint32_t wifi_get_generation(void);

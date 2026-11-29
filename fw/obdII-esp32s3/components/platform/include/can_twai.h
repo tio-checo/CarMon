@@ -38,6 +38,14 @@ extern int can_twai_get_status(can_twai_status_t *);
 extern int can_twai_receive(can_frame_t *, int);
 
 /*
+ * Same contract and error codes as can_twai_receive(). When non-NULL,
+ * timestamp_us receives the software ISR timestamp in microseconds,
+ * modulo 2^32 (wraps approximately every 71.6 minutes). The legacy
+ * CMSGTS field remains 16-bit milliseconds for the original analyzer.
+ */
+extern int can_twai_receive_timed(can_frame_t *, uint32_t *, int);
+
+/*
  * Send one frame and wait for transmission completion.
  * Called from task context with exclusive access to CAN.
  * timeout_ms must be positive and specifies the completion wait.
