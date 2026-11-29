@@ -16,6 +16,7 @@
 
 #include "carmon_platform.h"
 #include "can_hal.h"
+#include "can_isotp.h"
 #include "can_twai.h"
 #include "obd.h"
 
@@ -35,6 +36,18 @@
 /* Time between heartbeat LED transitions, in microseconds. */
 #define	ECU_SIM_HEARTBEAT_PERIOD	500000
 
+/* Receive functional OBD requests sent to all ECUs. */
+static const can_isotp_addr_t ecu_sim_request_addr = {
+	.tx_id = ECU_SIM_RESPONSE_SID,
+	.rx_id = ECU_SIM_FUNCTIONAL_SID,
+};
+
+/* Match the existing logger, which sends Flow Control on 0x7df. */
+static const can_isotp_addr_t ecu_sim_response_addr = {
+	.tx_id = ECU_SIM_RESPONSE_SID,
+	.rx_id = ECU_SIM_FUNCTIONAL_SID,
+};
+
 /*
  * Toggle active-low D1 independently of blocking CAN operations.
  * Called from the ESP timer task; GPIO is initialized by board.c.
@@ -51,58 +64,72 @@ ecu_sim_heartbeat_cb(void *arg)
 }
 
 /*
- * Respond to one current-data engine RPM request.
- * Only ISO-TP Single Frames with a two-byte OBD payload are supported.
- * Unsupported requests are ignored; bytes after the payload are padding.
+ * Respond to current-data RPM and EGT bank 1 requests.
+ * ISO-TP supplies the OBD payload without PCI or CAN padding.
+ * Unsupported requests are ignored.
  */
 static void
-ecu_sim_process_request(const can_frame_t *request)
+ecu_sim_process_request(const uint8_t *request, int ln)
 {
-	can_frame_t response = { 0 };
+	uint8_t response[11] = { 0 };
 	unsigned int rpm_value = ECU_SIM_RPM * 4;
-	int err;
+	int response_ln, err;
 
-	/* Accept data frames addressed to this ECU or to all OBD ECUs. */
-	if (request->msgEID.IDE || request->msgEID.RTR ||
-	    (request->msgSID.SID != ECU_SIM_FUNCTIONAL_SID &&
-	    request->msgSID.SID != ECU_SIM_REQUEST_SID)) {
+	/* The request contains only the service and PID. */
+	if (ln != 2 || request[0] != OBD_MODE_GET_PID) {
 		return;
 	}
 
-	/* SF length, service, PID. Check DLC before accessing payload. */
-	if (request->msgEID.DLC < 3 || request->data[0] != 2 ||
-	    request->data[1] != OBD_MODE_GET_PID ||
-	    request->data[2] != OBD_PID_RPM) {
+	switch (request[1]) {
+	case OBD_PID_RPM:
+		/* RPM = (256 * A + B) / 4. */
+		response[2] = rpm_value >> 8;
+		response[3] = rpm_value & 0xff;
+		response_ln = 4;
+		break;
+
+	case OBD_PID_EGT1:
+		/*
+		 * Four supported sensors, followed by four temperatures.
+		 * Raw temperature = (degrees Celsius + 40) * 10.
+		 */
+		response[2] = 0x0f;
+
+		response[3] = 0x09;	/* EGT11: 200 degrees Celsius. */
+		response[4] = 0x60;
+		response[5] = 0x0b;	/* EGT12: 250 degrees Celsius. */
+		response[6] = 0x54;
+		response[7] = 0x0d;	/* EGT13: 300 degrees Celsius. */
+		response[8] = 0x48;
+		response[9] = 0x0f;	/* EGT14: 350 degrees Celsius. */
+		response[10] = 0x3c;
+
+		response_ln = sizeof (response);
+		break;
+
+	default:
 		return;
 	}
+
+	response[0] = OBD_MODE_GET_PID | 0x40;
+	response[1] = request[1];
 
 	ESP_LOGI("ecu_sim", "RX %03x: mode=%02x, PID=%02x",
-	    (unsigned int)request->msgSID.SID,
-	    (unsigned int)request->data[1],
-	    (unsigned int)request->data[2]);
+	    (unsigned int)ECU_SIM_FUNCTIONAL_SID,
+	    (unsigned int)request[0], (unsigned int)request[1]);
 
-	/*
-	 * RPM = (256 * A + B) / 4. The positive response contains
-	 * service 0x41, PID 0x0c, A and B, preceded by SF length 4.
-	 * Send a full eight-byte CAN frame, padded with zeroes.
-	 */
-	response.msgSID.SID = ECU_SIM_RESPONSE_SID;
-	response.msgEID.DLC = sizeof (response.data);
-	response.data[0] = 4;
-	response.data[1] = OBD_MODE_GET_PID | 0x40;
-	response.data[2] = OBD_PID_RPM;
-	response.data[3] = rpm_value >> 8;
-	response.data[4] = rpm_value & 0xff;
-
-	err = can_twai_send(&response, ECU_SIM_TX_TIMEOUT);
+	/* ISO-TP adds PCI, padding and segmentation when needed. */
+	err = can_isotp_send(&ecu_sim_response_addr, response,
+	    response_ln, ECU_SIM_TX_TIMEOUT);
 	if (err != 0) {
-		/* The backend retains its TX buffer if completion times out. */
-		ESP_LOGW("ecu_sim", "CAN response failed: %d", err);
+		/* A CAN timeout does not cancel the pending frame. */
+		ESP_LOGW("ecu_sim", "ISO-TP response failed: %d", err);
 		return;
 	}
 
-	ESP_LOGI("ecu_sim", "TX %03x: RPM=%u",
-	    (unsigned int)ECU_SIM_RESPONSE_SID, (unsigned int)ECU_SIM_RPM);
+	ESP_LOGI("ecu_sim", "TX %03x: PID=%02x, payload=%d bytes",
+	    (unsigned int)ECU_SIM_RESPONSE_SID,
+	    (unsigned int)request[1], response_ln);
 }
 
 /*
@@ -118,14 +145,15 @@ ecu_sim_task(void *arg)
 		.callback = ecu_sim_heartbeat_cb,
 		.name = "ecu_heartbeat",
 	};
-	can_frame_t request;
-	int err;
+	/* Functional requests fit into one Classical CAN Single Frame. */
+	uint8_t request[7];
+	int request_ln, err;
 
 	(void)arg;
 
 	ESP_ERROR_CHECK(carmon_board_init());
 
-	/* Accept standard frames; select the two request IDs in software. */
+	/* Accept standard frames; ISO-TP selects the receive identifier. */
 	err = can_twai_configure(MODE_NORMAL, ECU_SIM_BITRATE, 1, 0, 0);
 	if (err != 0) {
 		ESP_LOGE("ecu_sim", "CAN initialization failed: %d", err);
@@ -142,18 +170,19 @@ ecu_sim_task(void *arg)
 	    (unsigned int)ECU_SIM_RPM);
 
 	for (;;) {
-		/* Block while idle rather than polling the receive queue. */
-		err = can_twai_receive(&request, ECU_SIM_RX_TIMEOUT);
+		/* Wait for a complete OBD payload on the functional ID. */
+		err = can_isotp_recv(&ecu_sim_request_addr, request,
+		    sizeof (request), &request_ln, ECU_SIM_RX_TIMEOUT);
 		if (err == ETIMEDOUT)
 			continue;
 
 		if (err != 0) {
-			ESP_LOGW("ecu_sim", "CAN receive failed: %d", err);
+			ESP_LOGW("ecu_sim", "ISO-TP receive failed: %d", err);
 			vTaskDelay(pdMS_TO_TICKS(1000));
 			continue;
 		}
 
-		ecu_sim_process_request(&request);
+		ecu_sim_process_request(request, request_ln);
 	}
 }
 

@@ -4,6 +4,7 @@ idf_component_register(
     SRCS "carmon.c" "obd.c" "can_snoop.c"
          "../communication/master_comm.c" "../communication/mon.c"
          "../communication/wifi.c" "../communication/tcp.c"
+         "../communication/can_isotp.c"
          "../devices/sd.c"
          "../devices/ee24.c" "../devices/pcf8563.c" "../devices/lcd_term.c" "../devices/gps.c"
          "../storage/dlfs.c" "../rtl/rt_light.c"
