@@ -19,15 +19,13 @@
 #include "can_isotp.h"
 #include "can_twai.h"
 #include "obd.h"
+#include "ecu_sim_pid.h"
 
 /* CAN configuration: standard identifiers, normal mode, 500 kbit/s. */
 #define	ECU_SIM_BITRATE		500000
 #define	ECU_SIM_FUNCTIONAL_SID	0x7df
 #define	ECU_SIM_REQUEST_SID	0x7e0
 #define	ECU_SIM_RESPONSE_SID	0x7e8
-
-/* Change this value to simulate a different engine speed. */
-#define	ECU_SIM_RPM		1500
 
 /* Timeouts are in milliseconds, as required by the shared backend. */
 #define	ECU_SIM_RX_TIMEOUT	1000
@@ -64,55 +62,20 @@ ecu_sim_heartbeat_cb(void *arg)
 }
 
 /*
- * Respond to current-data RPM and EGT bank 1 requests.
+ * Respond to the standard and Toyota PIDs used by autoscan.
  * ISO-TP supplies the OBD payload without PCI or CAN padding.
  * Unsupported requests are ignored.
  */
 static void
 ecu_sim_process_request(const uint8_t *request, int ln)
 {
-	uint8_t response[11] = { 0 };
-	unsigned int rpm_value = ECU_SIM_RPM * 4;
+	uint8_t response[ECU_SIM_RESPONSE_MAX];
 	int response_ln, err;
 
-	/* The request contains only the service and PID. */
-	if (ln != 2 || request[0] != OBD_MODE_GET_PID) {
+	response_ln = ecu_sim_pid_response(request, ln, response,
+	    sizeof (response));
+	if (response_ln == 0)
 		return;
-	}
-
-	switch (request[1]) {
-	case OBD_PID_RPM:
-		/* RPM = (256 * A + B) / 4. */
-		response[2] = rpm_value >> 8;
-		response[3] = rpm_value & 0xff;
-		response_ln = 4;
-		break;
-
-	case OBD_PID_EGT1:
-		/*
-		 * Four supported sensors, followed by four temperatures.
-		 * Raw temperature = (degrees Celsius + 40) * 10.
-		 */
-		response[2] = 0x0f;
-
-		response[3] = 0x09;	/* EGT11: 200 degrees Celsius. */
-		response[4] = 0x60;
-		response[5] = 0x0b;	/* EGT12: 250 degrees Celsius. */
-		response[6] = 0x54;
-		response[7] = 0x0d;	/* EGT13: 300 degrees Celsius. */
-		response[8] = 0x48;
-		response[9] = 0x0f;	/* EGT14: 350 degrees Celsius. */
-		response[10] = 0x3c;
-
-		response_ln = sizeof (response);
-		break;
-
-	default:
-		return;
-	}
-
-	response[0] = OBD_MODE_GET_PID | 0x40;
-	response[1] = request[1];
 
 	ESP_LOGI("ecu_sim", "RX %03x: mode=%02x, PID=%02x",
 	    (unsigned int)ECU_SIM_FUNCTIONAL_SID,

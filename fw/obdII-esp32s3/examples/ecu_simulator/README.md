@@ -1,70 +1,159 @@
 # OBD ECU simulator
 
-Samostatná aplikace pro druhou desku CarMon s ESP32-S3. První verze simuluje
-jednu ECU a odpovídá na požadavek na aktuální otáčky motoru (služba `01`,
-PID `0C`). Vrací pevnou hodnotu **1500 ot/min**.
+A standalone application for a second ESP32-S3 CarMon board. It simulates
+one ECU and returns fixed values for all **21 PIDs** in the logger's known
+extended autoscan configuration. This also covers all 15 PIDs in the
+fallback `CM_AUTOSCAN_PIDG` list in `components/carmon/carmon.c`.
 
-## Sdílený kód
+## Shared code
 
-Sestavení přímo používá následující soubory hlavního projektu:
+The build directly compiles these main-project sources:
 
-- `components/platform/esp32s3/can_twai.c`: řadič, příjem a odesílání CAN;
-- `components/platform/esp32s3/board.c`: nastavení GPIO a transceiveru;
-- hlavičky s definicemi pinů, CAN rámce a OBD PID.
+- `components/platform/esp32s3/can_twai.c`: CAN controller, RX and TX;
+- `components/platform/esp32s3/board.c`: GPIO and transceiver initialization;
+- `components/communication/can_isotp.c`: synchronous ISO-TP transport;
+- headers defining GPIO pins, CAN frames, OBD services and PID numbers.
 
-Soubory se nekopírují. Aplikace nepoužívá `can_hal.c`, `obd.c`, RTL,
-Wi-Fi, EEPROM, RTC ani SD kartu. Jejich přítomnost není potřebná.
+Sources are shared, not copied. The simulator does not use `can_hal.c`,
+`obd.c`, RTL, Wi-Fi, EEPROM, RTC or SD. Those peripherals are not required.
+Local `main/ecu_sim_pid.c` supplies the simulated OBD payloads, independently
+of CAN framing and ISO-TP segmentation.
 
-## Sestavení a nahrání
+## Build and flash
 
-V prostředí ESP-IDF 6.1.1:
+Using ESP-IDF 6.1.1:
 
 ```sh
+source ~/.espressif/tools/activate_idf_v6.1.1.sh
 cd ~/projects/CarMon/fw/obdII-esp32s3/examples/ecu_simulator
 idf.py build
 idf.py -p /dev/cu.usbmodemXXXX flash monitor
 ```
 
-Nahraď `/dev/cu.usbmodemXXXX` portem **druhé desky**. Každá aplikace má
-vlastní `build` a `sdkconfig`. Výpisy používají interní USB Serial/JTAG.
+Replace `/dev/cu.usbmodemXXXX` with the port of the **simulator board**.
+Each application has its own `build` and `sdkconfig`. Console output uses
+internal USB Serial/JTAG.
 
-## Propojení a první test
+## Wiring and addressing
 
-Propoj CAN H, CAN L a GND obou desek. Na obou koncích sběrnice použij
-zakončení 120 ohmů; započítej i případné již osazené odpory. Obě desky
-musí používat 500 kbit/s. Tester musí být v normálním režimu, aby
-potvrzoval rámce simulátoru; loopback ani listen-only k tomuto testu neslouží.
+Connect CAN H, CAN L and GND between both boards. Use 120 ohm termination
+at both ends, accounting for resistors already fitted. Both boards must
+use 500 kbit/s. The logger must be in normal mode to acknowledge responses;
+do not use loopback or listen-only for this exchange.
 
-Používá se standardní 11bitové adresování:
+The simulator receives requests on standard 11-bit ID **7DF** and sends
+responses on **7E8**. It also expects Flow Control on **7DF**, matching the
+current logger configuration. Physical request ID `7E0` is not selected
+in the current ISO-TP address configuration.
 
-| Směr | CAN ID | DLC | Data |
-|---|---|---|---|
-| Požadavek | `7DF` nebo `7E0` | 8 | `02 01 0C 00 00 00 00 00` |
-| Odpověď | `7E8` | 8 | `04 41 0C 17 70 00 00 00` |
+## Supported autoscan PIDs
 
-Hodnota `0x1770 / 4` odpovídá 1500 ot/min. Požadavek může mít DLC 3 až 8;
-obsah výplňových bajtů se ignoruje. Rozšířené identifikátory, RTR,
-jiné služby nebo PID a vícerámcové požadavky se ignorují. Ani seznam
-podporovaných PID zatím není implementovaný, proto pro první test
-použij přímý požadavek na PID `0C`.
+Data lengths below exclude the positive response service and PID bytes.
+Standard requests use service `01` and replies start with `41 PID`.
+Toyota requests use service `21` and replies start with `61 PID`, as
+selected by the logger's `OBD_GET_MODE_FROM_PID()` macro.
 
-Při startu se vypíše `Ready: CAN 500 kbit/s, RPM=1500`. Pro každý podporovaný
-požadavek následuje výpis `RX` a po úspěšném odeslání výpis `TX`.
-Chyby příjmu a odesílání se vypisují do USB konzole.
+| Service | PID | Data bytes | Simulated value |
+|---|---|---:|---|
+| `01` | `04` | 1 | Calculated engine load, approximately 25% |
+| `01` | `05` | 1 | Coolant temperature, 90 degrees Celsius |
+| `01` | `0B` | 1 | Intake manifold absolute pressure, 101 kPa |
+| `01` | `0C` | 2 | Engine speed, 1500 RPM |
+| `01` | `0D` | 1 | Vehicle speed, 0 km/h |
+| `01` | `0F` | 1 | Intake air temperature, 25 degrees Celsius |
+| `01` | `10` | 2 | Mass air flow, 15 g/s |
+| `01` | `11` | 1 | Absolute throttle position, 20% |
+| `01` | `23` | 2 | Fuel rail pressure, 30 MPa |
+| `01` | `24` | 4 | O2 sensor lambda 1.0, voltage approximately 0.45 V |
+| `01` | `2C` | 1 | Commanded EGR, approximately 25% |
+| `01` | `2D` | 1 | EGR error, 0% |
+| `01` | `33` | 1 | Barometric pressure, 100 kPa |
+| `01` | `34` | 4 | O2 sensor lambda 1.0, current 0 mA |
+| `01` | `42` | 2 | Control module voltage, 13.8 V |
+| `01` | `49` | 1 | Accelerator pedal position D, approximately 10% |
+| `01` | `4C` | 1 | Commanded throttle actuator, 20% |
+| `01` | `78` | 9 | EGT11-14: 200, 250, 300 and 350 degrees Celsius |
+| `21` | `AD` | 29 | Injector feedback: -2, 0, +2 and +4 |
+| `21` | `DD` | 22 | DPF accumulation 40%, regeneration inactive |
+| `21` | `EF` | 2 | DPF differential pressure, raw data `05 80` |
 
-Po úspěšné inicializaci CAN bliká heartbeat LED D1 (GPIO9, aktivní v nule):
-500 ms svítí a 500 ms je zhasnutá. Blikání řídí samostatný ESP časovač,
-takže pokračuje i při čekání na CAN rámce. Ostatní LED zůstávají zhasnuté.
+Payload lengths follow the existing RAV4 log
+`namery/obd-log/rav4/sd6/csv/obd-351-20261030-134238.csv`.
+Toyota `AD` and `DD` have zero placeholders for undocumented fields;
+the values consumed by the logger and its alarms occupy their original
+offsets. They are test payloads, not a complete Toyota ECU model.
 
-## Další úpravy
+The extended EEPROM configuration has groups of 9/6/6 PIDs:
 
-Otáčky lze změnit konstantou `ECU_SIM_RPM` v `main/ecu_sim.c`; platný rozsah
-této celočíselné varianty je 0 až 16383 ot/min. Příjem a sestavení odpovědi
-jsou soustředěné ve funkci `ecu_sim_process_request()`. Přidáním dalších
-služeb/PID lze postupně rozšířit chování ECU. Vícerámcové odpovědi vyžadují
-doplnění ISO-TP včetně Flow Control.
+```text
+0C 10 23 EF 11 24 2D 34 4C
+04 0B 0D 2C 49 42
+05 0F 33 78 AD DD
+```
 
-CAN obsluhuje jediná úloha na CPU1. Po chybě odeslání se stejná odpověď
-automaticky neopakuje; backend zachovává bezpečnou životnost rozpracovaného
-přenosu podle svého stávajícího API. Automatická obnova po bus-off
-zatím není implementovaná.
+All values are constant. No EEPROM configuration is needed on the simulator.
+The logger still selects its own autoscan groups from EEPROM or its fallback
+configuration. Arbitrary additional PIDs in a different EEPROM configuration
+are not automatically supported.
+
+## Example exchanges
+
+RPM:
+
+```text
+7DF  [8]  02 01 0C 00 00 00 00 00
+7E8  [8]  04 41 0C 17 70 00 00 00
+```
+
+Toyota DPF differential pressure:
+
+```text
+7DF  [8]  02 21 EF 00 00 00 00 00
+7E8  [8]  04 61 EF 05 80 00 00 00
+```
+
+PID `78`, `AD` and `DD` responses use multiple CAN frames. The shared
+ISO-TP implementation sends a First Frame, waits for the logger's Flow
+Control, then sends Consecutive Frames while respecting BS and STmin.
+For example, the `AD` OBD payload has 31 bytes including `61 AD` and is
+transmitted as one First Frame plus four Consecutive Frames.
+
+Request payloads contain exactly two bytes: service and PID. CAN padding is
+removed by ISO-TP. Unsupported PIDs, wrong services and malformed requests
+are ignored, preserving the original simulator behavior. PID support
+bitmaps, freeze frames and DTC services are not implemented.
+
+## Startup and limitations
+
+Startup prints `Ready: CAN 500 kbit/s, RPM=1500`. Each supported request
+produces an `RX` log, followed by a `TX` log on successful completion.
+Errors are printed on the USB console. Active-low heartbeat LED D1 (GPIO9)
+blinks for 500 ms on / 500 ms off using an independent ESP timer.
+
+Only `ecu_sim_task()` owns CAN on CPU1. There is no automatic retry after
+an ISO-TP error; the backend preserves pending TX storage according to its
+existing API. Automatic bus-off recovery is not implemented. The simulator
+does not generate unsolicited vehicle traffic; the logger's automatic
+CAN activity detection on IDs `2C0`-`2CF` cannot be triggered by an idle
+simulator. For bench tests, select the logger's explicit 11-bit 500 kbit/s
+CAN communication mode.
+
+Change `ECU_SIM_RPM` in `main/ecu_sim_pid.h` to select a different engine
+speed (integer range 0 to 16383 RPM). Other fixed values and lengths are
+in the `ecu_sim_pids` table in `main/ecu_sim_pid.c`.
+
+## Host verification
+
+From this application's directory:
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -Imain -I../../components/carmon/include \
+    -I../../components/platform/include \
+    tests/test_pid.c main/ecu_sim_pid.c -o /tmp/test_ecu_sim_pid
+/tmp/test_ecu_sim_pid
+```
+
+The test exercises all 21 PIDs, response service selection, payload lengths,
+the logger's decoding offsets, malformed requests and output capacity checks.
+On-board CAN/ISO-TP testing with the logger is still required.

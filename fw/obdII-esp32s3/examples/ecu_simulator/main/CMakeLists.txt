@@ -3,7 +3,7 @@
 set(carmon_root "${CMAKE_CURRENT_LIST_DIR}/../../..")
 
 idf_component_register(
-    SRCS "ecu_sim.c"
+    SRCS "ecu_sim.c" "ecu_sim_pid.c"
          "${carmon_root}/components/platform/esp32s3/board.c"
          "${carmon_root}/components/platform/esp32s3/can_twai.c"
          "${carmon_root}/components/communication/can_isotp.c"
