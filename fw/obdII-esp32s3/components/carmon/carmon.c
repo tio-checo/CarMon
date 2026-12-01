@@ -41,21 +41,27 @@
  */
 /*
  * Activates periodic acquisition of PID values.
- *  - sample rate:  20ms
- *  - Fast group
+ *  - sample rate:  10ms
+ *  - Fast group (9 PIDs)
  *    0C - RPM
  *    10 - MAF
  *    23 - Rail pressure
  *    EF - DPF differential pressure
+ *    11 - Absolute throttle position
+ *    24 - O2 sensor 1 equivalence ratio and voltage
+ *    2D - EGR error
+ *    34 - O2 sensor 1 equivalence ratio and current
+ *    4C - Commanded throttle actuator
  *
- *  - Medium group
+ *  - Medium group (6 PIDs)
  *    04 - Calculated load
  *    0B - Intake manifold absolute pressure
  *    0D - Vehicle speed
  *    2C - Commanded EGR
  *    49 - Accelerator pedal position D
+ *    42 - Control module voltage
  *    
- *  - Slow group
+ *  - Slow group (6 PIDs)
  *    05 - Engine coolant temperature
  *    0F - Intake air temperature
  *    33 - Barometric pressure
@@ -63,8 +69,8 @@
  *    AD - Injector Feedback Values
  *    DD - DPF accumulation ratio
  */
-#define	CM_AUTOSCAN_SR		"0014"
-#define	CM_AUTOSCAN_PIDG	"0405060C1023EF040B0D2C49050F3378ADDD"
+#define	CM_AUTOSCAN_SR		"000A"
+#define	CM_AUTOSCAN_PIDG	"0906060C1023EF11242D344C040B0D2C4942050F3378ADDD"
 
 /* "sample rate" EEPROM parameter number */
 #define CM_EEPAR_SR		1
