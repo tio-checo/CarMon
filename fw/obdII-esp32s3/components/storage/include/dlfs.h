@@ -134,10 +134,8 @@ typedef struct {
 /* Initialization routine. */
 extern int dlfs_init(void);
 
-#if 0
-/* Formats media. */
+/* Formats media; restart before using DLFS again. */
 extern int dlfs_format(void);
-#endif
 
 /* Opens file. */
 extern int dlfs_open(const char *, int);

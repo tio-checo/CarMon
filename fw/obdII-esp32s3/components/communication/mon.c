@@ -21,6 +21,8 @@
 #include "bt.h"
 #endif /* MCOM_TCP_MODULE */
 
+#include "carmon_platform.h"
+
 #include "mon.h"
 #include "utils.h"
 
@@ -153,7 +155,7 @@ MON_ST_BLUETOOTH	/* Bluetooth menu */
     "[3] Display inode table\n\r" \
     "[4] Print IO statistics\n\r" \
     "[C] Clear IO statistics\n\r" \
-    "[9] Format SD card\n\r" \
+    "[9] Format SD card and restart\n\r" \
     "[0] Back\n\r" \
     "------------------------\n\r"
 #else
@@ -949,24 +951,34 @@ mon_sd_menu(unsigned char ch)
 		dlfs_kstat_clear();
 		break;
 
-	/* Format SD card */
-	case '9':
-	{
-#if 0
+	/* Format SD card and restart to discard the old log state. */
+	case '9': {
 		int err;
 
-		mon_print_str("\n\rFormatting media... ");
-		if ((err = dlfs_format()) != 0) {
-			snprintf(str, sizeof (str), "failed with err %d \n\r",
-			    err);
+		mon_print_str("\r\nFormatting media... ");
+
+		err = dlfs_format();
+		if (err != 0) {
+			snprintf(str, sizeof (str),
+			    "failed with err %d\r\n", err);
 			mon_print_str(str);
 		} else {
-			mon_print_str("done.\n\r");
+			mon_print_str("done.\r\n");
 		}
-#else
-		mon_print_str("\r\nFeature disabled, use CLI instead.\r\n");
-#endif
-	} break;
+
+		/*
+		 * Formatting invalidates the open log and pending buffers.
+		 * Restart even after an error, since some sectors may
+		 * already have been erased.
+		 */
+		mon_print_str("Restarting...\r\n");
+
+		/* Allow the TCP task to transmit the result. */
+		vTaskDelay(pdMS_TO_TICKS(200));
+		carmon_request_restart();
+
+		break;
+	}
 #else
 #error "No monitor menu defined for SD card."
 #endif

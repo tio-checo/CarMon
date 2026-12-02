@@ -82,6 +82,9 @@
 #define	DLFS_INODE2SEC(inode)	\
     ((inode) * DLFS_SECS_PER_INODE + DLFS_1STINODE_SECTOR)
 
+/* No sector is currently cached. */
+#define	DLFS_INVALID_SECTOR	(~0ULL)
+
 /* types */
 
 /* local variables */
@@ -120,6 +123,13 @@ static BOOL dlfs_media_mounted;
 
 /* array of file descriptors */
 static dlfs_file_t	dlfs_files[1];
+
+/*
+ * Separate read buffer and descriptor keep diagnostic reads
+ * from changing the active log buffer and write position.
+ */
+static dlfs_sec_buf_t	dlfs_read_buf;
+static dlfs_file_t	dlfs_read_file;
 
 /*
  * Index of buffer cache lower currently being filled
@@ -197,6 +207,13 @@ dlfs_write_sector(unsigned long long secaddr, void *buff, BOOL calc_crc)
 	/* Calculate CRC */
 	if (calc_crc) {
 		dlfs_calc_crc(buff);
+	}
+
+	/*
+	 * Invalidate the cached sector before modifying it on the card.
+	 */
+	if (dlfs_read_file.sec == secaddr) {
+		dlfs_read_file.sec = DLFS_INVALID_SECTOR;
 	}
 
 	/* Capture current time for purposes of measuring statistics. */
@@ -313,7 +330,6 @@ dlfs_clean_db_data(dlfs_db_t *db)
 static int
 dlfs_mount(void)
 {
-	int fd = 0;
 	int err;
 
 	dlfs_media_mounted = FALSE;
@@ -330,7 +346,7 @@ dlfs_mount(void)
 	}
 
 	/* Load super-block. */
-	err = dlfs_read_sector(DLFS_SB_SECTOR, &dlfs_files[fd]);
+	err = dlfs_read_sector(DLFS_SB_SECTOR, &dlfs_read_file);
 	if (err != 0) {
 		return (err);
 	}
@@ -341,7 +357,7 @@ dlfs_mount(void)
 		return EINVAL;
 	}
 */
-	if (!dlfs_crc_valid(&dlfs_files[fd].sbufp->sb)) {
+	if (!dlfs_crc_valid(&dlfs_read_file.sbufp->sb)) {
 		return EINVAL;
 	} 
 
@@ -358,13 +374,11 @@ dlfs_mount(void)
 static BOOL
 dlfs_block_is_db(unsigned long long sec)
 {
-	int fd = 0;
-
-	if (dlfs_read_sector(sec, &dlfs_files[fd]) != 0) {
+	if (dlfs_read_sector(sec, &dlfs_read_file) != 0) {
 		return FALSE;
 	}
 
-	return strncmp((char *)dlfs_files[fd].sbufp->db.magic,
+	return strncmp((char *)dlfs_read_file.sbufp->db.magic,
 	    DLFS_MAGIC_DB, DLFS_MAGIC_SIZE) == 0;
 }
 
@@ -375,7 +389,6 @@ static int
 dlfs_find_first_free_inode(void)
 {
 	int l, m, h;
-	int fd = 0;
 
 	/*
 	 * Handle corner cases when all or none inodes are available.
@@ -425,11 +438,11 @@ dlfs_find_first_free_inode(void)
 	}
 
 	/* Reuse the last used inode if it describes empty log. */
-	if (dlfs_read_sector(DLFS_INODE2SEC(l) + 1, &dlfs_files[fd]) != 0) {
+	if (dlfs_read_sector(DLFS_INODE2SEC(l) + 1, &dlfs_read_file) != 0) {
 		return -1;
 	}
 
-	if (dlfs_files[fd].sbufp->buf_ul[0] == DLFS_DATA_UNUSED) {
+	if (dlfs_read_file.sbufp->buf_ul[0] == DLFS_DATA_UNUSED) {
 		return l;
 	}
 
@@ -503,6 +516,12 @@ dlfs_init(void)
 	/* Initialize file descriptor. */
 	dlfs_files[fd].sec = 0;
 	dlfs_files[fd].pos = 0;
+
+	/* Initialize the independent read descriptor. */
+	dlfs_read_file.sec = DLFS_INVALID_SECTOR;
+	dlfs_read_file.pos = 0;
+	dlfs_read_file.sbufp = &dlfs_read_buf;
+
 	/*
 	 * Initialize buffer cache framework.
 	 */
@@ -539,12 +558,14 @@ dlfs_init(void)
 	return (dlfs_mount());
 }
 
-#if 0
 /*
  * Formats media.
+ * Called from task context with logging and flushing stopped.
+ * Restart the application before using DLFS again.
  *
  * Returns: 0      - success
  *          ENODEV - storage not available
+ *          EIO    - sector write failed
  */
 int
 dlfs_format(void)
@@ -573,7 +594,6 @@ dlfs_format(void)
 
 	return 0;
 }
-#endif
 
 /*
  * Opens file.
@@ -775,14 +795,12 @@ dlfs_flush_ul_svc(void)
 BOOL
 dlfs_inode_in_use(int in)
 {
-	int fd = 0;
-
 	/* Read sector which can hold an inode. */
-	if (dlfs_read_sector(DLFS_INODE2SEC(in), &dlfs_files[fd]) != 0) {
+	if (dlfs_read_sector(DLFS_INODE2SEC(in), &dlfs_read_file) != 0) {
 		return FALSE;
 	}
 
-	return strncmp((char *)dlfs_files[fd].sbufp->inode.magic,
+	return strncmp((char *)dlfs_read_file.sbufp->inode.magic,
 	    DLFS_MAGIC_INODE, DLFS_MAGIC_SIZE) == 0;
 }
 
@@ -801,13 +819,11 @@ dlfs_inode_used_by_db(int in)
 BOOL
 dlfs_inode_is_free(int in)
 {
-	int fd = 0;
-
-	if (dlfs_read_sector(DLFS_INODE2SEC(in), &dlfs_files[fd]) != 0) {
+	if (dlfs_read_sector(DLFS_INODE2SEC(in), &dlfs_read_file) != 0) {
 		return FALSE;
 	}
 
-	return dlfs_files[fd].sbufp->buf_ul[0] == DLFS_DATA_UNUSED;
+	return dlfs_read_file.sbufp->buf_ul[0] == DLFS_DATA_UNUSED;
 }
 
 /*
