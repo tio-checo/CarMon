@@ -28,12 +28,12 @@
 int
 carmon_app_init(void)
 {
-	int err;
+	int err, dlfs_err;
 
 	/*
-	 * Keep the application linked, but do not run it against placeholder
-	 * drivers. In particular cm_init() would try to create a log
-	 * on an existing card.
+	 * Initialize the ported services. Keep the remaining
+	 * application services disabled while they use placeholder
+	 * drivers.
 	 */
 	INIT(i2c_init());
 
@@ -54,9 +54,10 @@ carmon_app_init(void)
 	 * Initialize storage without preventing diagnostics from starting
 	 * when the card is absent or cannot be read.
 	 */
-	err = dlfs_init();
-	if (err != 0) {
-		ESP_LOGW("carmon", "DLFS initialization failed: %d", err);
+	dlfs_err = dlfs_init();
+	if (dlfs_err != 0) {
+		ESP_LOGW("carmon",
+		    "DLFS initialization failed: %d", dlfs_err);
 	} else {
 		ESP_LOGI("carmon",
 		    "DLFS media attached; legacy format not verified");
@@ -72,6 +73,20 @@ carmon_app_init(void)
 	INIT(obd_init());
 
 	if (!carmon_platform_ready()) {
+		/*
+		 * Enable logging without starting the unported
+		 * CarMon service.
+		 */
+		if (dlfs_err == 0) {
+			err = cm_log_init();
+			if (err != 0) {
+				ESP_LOGW("carmon",
+				    "Log initialization failed: %d", err);
+			} else {
+				ESP_LOGI("carmon", "OBD log opened");
+			}
+		}
+
 		return (ENOTSUP);
 	}
 /*

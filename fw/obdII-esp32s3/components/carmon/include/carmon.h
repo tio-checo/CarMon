@@ -28,6 +28,12 @@ typedef enum _cm_mode_t {
 } cm_mode_t;
 
 /* public functions */
+/*
+ * Initialize logging after DLFS initialization.
+ * Returns 0 on success, otherwise an error from dlfs_open().
+ */
+extern int cm_log_init(void);
+
 /* Initialization routine. */
 extern int cm_init(void);
 

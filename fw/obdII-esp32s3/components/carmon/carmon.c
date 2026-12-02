@@ -1168,6 +1168,31 @@ cm_process_query(char *data, int ln)
 	return 0;
 }
 
+/*
+ * Initialize logging after DLFS initialization.
+ * Called once from task context before processing PID values.
+ *
+ * Returns 0 if the log was opened, otherwise an error from dlfs_open().
+ * Actual writes to the card are handled by dlfs_flush_ul_svc().
+ */
+int
+cm_log_init(void)
+{
+	int err;
+
+	/* Create new log file. */
+	err = dlfs_open("obd_log", O_CREAT);
+	cm_log_available = (err == 0);
+
+	/* No ECU PID logged yet. */
+	cm_ecu_pid_logged = FALSE;
+
+	/* Clear IO statistics. */
+	dlfs_kstat_clear();
+
+	return (err);
+}
+
 /* Main initialization routine. */
 int
 cm_init(void)
@@ -1182,14 +1207,8 @@ cm_init(void)
 	/* Set id of module in response structure. */
 	mcom_response_init(&cm_resp_ack_nak, MCOMM_CM_ID);
 
-	/* Create new log file. */
-	cm_log_available = dlfs_open("obd_log", O_CREAT) == 0;
-
-	/* No ECU PID logged yet. */
-	cm_ecu_pid_logged = FALSE;
-
-	/* Clear IO statistics. */
-	dlfs_kstat_clear();
+	/* Initialize logging; continue even if storage is unavailable. */
+	(void)cm_log_init();
 
 	/* Reset car state. */
 	cm_car_state = 0;

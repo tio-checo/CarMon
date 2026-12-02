@@ -7,6 +7,7 @@
 #include "carmon_platform.h"
 #include "can_hal.h"
 #include "can_snoop.h"
+#include "dlfs.h"
 #include "master_comm.h"
 #include "mon.h"
 #include "obd.h"
@@ -73,6 +74,9 @@ port_task(void *arg)
 			if (err == 0 || err == EAGAIN) {
 				obd_svc();
 			}
+
+			/* Flush queued DLFS sectors from task context. */
+			dlfs_flush_ul_svc();
 		}
 	}
 }
