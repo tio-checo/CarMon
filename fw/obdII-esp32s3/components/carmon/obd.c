@@ -607,7 +607,9 @@ obd_comm_ecu_svc(void)
 
 	switch (obd_ecu_st) {
 	/* machine idle */
-	case OBD_ECU_ST_IDLE:
+	case OBD_ECU_ST_IDLE: {
+		int err;
+
 		/*
 		 * If asked by master to enter idle mode, then let it
 		 * know idle mode has just been entered.
@@ -615,11 +617,23 @@ obd_comm_ecu_svc(void)
 		obd_goto_idle_flag = FALSE;
 
 		if (obd_send_ack_when_idle) {
+			/*
+			 * Save the last PID values before acknowledging
+			 * the stop request.
+			 */
+			err = cm_log_sync();
 			obd_send_ack_when_idle = FALSE;
-			obd_send_ack_response_to_master();
+
+			if (err == 0) {
+				obd_send_ack_response_to_master();
+			} else {
+				obd_send_nak_response_to_master(
+				    mcom_err_translate(err));
+			}
 		}
 
 		break;
+	}
 
 	/* ask ECU for either current or "freeze frame" PID value */
 	case OBD_ECU_ST_GETPID:
@@ -1443,7 +1457,7 @@ obd_process_query(char *data, int ln)
 
 		/* Activate/deactivate PID auto-scan mode */
 		case OBD_CMD_GETCURPIDS:
-			/* PID list is empty. Deactivate auto-scan mode */
+			/* PID list is empty. Deactivate auto-scan mode. */
 			if (ln == 2) {
 				/*
 				 * Postpone sending ACK to master,
@@ -1451,10 +1465,18 @@ obd_process_query(char *data, int ln)
 				 */
 				if (obd_goto_idle() != 0) {
 					respond_now = FALSE;
-
 					obd_send_ack_when_idle = TRUE;
+				} else {
+					/*
+					 * OBD is already idle, but the log
+					 * may still contain buffered data.
+					 */
+					err = cm_log_sync();
+					if (err != 0) {
+						respond_with_ack = FALSE;
+					}
 				}
-				
+
 				break;
 			}
 

@@ -34,6 +34,13 @@ typedef enum _cm_mode_t {
  */
 extern int cm_log_init(void);
 
+/*
+ * Synchronize the log if logging is enabled.
+ * Returns 0 if logging is disabled or synchronization succeeded,
+ * otherwise an error from dlfs_sync().
+ */
+extern int cm_log_sync(void);
+
 /* Initialization routine. */
 extern int cm_init(void);
 

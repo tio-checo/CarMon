@@ -144,6 +144,12 @@ extern int dlfs_open(const char *, int);
 extern ssize_t dlfs_write(int, const void *, size_t);
 
 /*
+ * Synchronize an open log from task context, preserving write position.
+ * Returns 0 on success; EBADF, ENODEV, EAGAIN or EIO on failure.
+ */
+extern int dlfs_sync(int);
+
+/*
  * Returns TRUE if specified inode is in use. FALSE otherwise.
  */
 extern BOOL dlfs_inode_in_use(int);

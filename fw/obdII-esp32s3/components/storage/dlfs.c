@@ -737,6 +737,77 @@ dlfs_write(int fildes, const void *buf, size_t nbyte)
 }
 
 /*
+ * Synchronize an open log with the media.
+ * Called from task context with other DLFS operations serialized.
+ * Keep the partial buffer and write position for subsequent writes.
+ *
+ * Returns:
+ *   0       Pending data successfully written.
+ *   EBADF   Unsupported descriptor or no log opened.
+ *   ENODEV  Storage not available.
+ *   EAGAIN  Core services are not ready.
+ *   EIO     A sector write failed.
+ */
+int
+dlfs_sync(int fildes)
+{
+	dlfs_file_t *df;
+	int err;
+
+	if (fildes != 0) {
+		return (EBADF);
+	}
+
+	if (!dlfs_media_ready) {
+		return (ENODEV);
+	}
+
+	df = &dlfs_files[fildes];
+	if (df->sec < DLFS_1STINODE_SECTOR + 1) {
+		return (EBADF);
+	}
+
+	/* The upper layer does not flush before core initialization. */
+	if (!pcore_svc_online()) {
+		return (EAGAIN);
+	}
+
+	/*
+	 * Flush queued sectors first. Their EOF markers must not
+	 * overwrite the partial sector written below.
+	 */
+	while (dlfs_buf_cache[dlfs_ul_flush_buf_num].dirty) {
+		dlfs_flush_ul_svc();
+
+		if (!dlfs_media_ready) {
+			return (EIO);
+		}
+	}
+
+	/* No data in the current buffer. */
+	if (df->pos == 0) {
+		return (0);
+	}
+
+	dlfs_populate_magic(df->sbufp->db.magic, DLFS_MAGIC_DB);
+
+	/* Mark the unused part of the last data block. */
+	if (df->pos < DLFS_MAX_DATA_LN) {
+		memset(df->sbufp->db.data + df->pos, 0xff,
+		    DLFS_MAX_DATA_LN - df->pos);
+	}
+
+	/* Terminate the log before committing its last data block. */
+	err = dlfs_write_sector(df->sec + 1,
+	    (void *)dlfs_empty_sec, FALSE);
+	if (err != 0) {
+		return (err);
+	}
+
+	return (dlfs_write_sector(df->sec, df->sbufp->buf, TRUE));
+}
+
+/*
  * Upper layer service that takes care of flushing current data block
  * to the media.
  */

@@ -1,7 +1,7 @@
 #include <string.h>
 /*********************************************************************
  *
- * Copyright(c) 2015, 2023
+ * Copyright(c) 2015, 2026
  *
  * Implements CarMon service.
  *
@@ -1191,6 +1191,21 @@ cm_log_init(void)
 	dlfs_kstat_clear();
 
 	return (err);
+}
+
+/*
+ * Synchronize the log if logging is enabled.
+ * Returns 0 if logging is disabled or synchronization succeeded,
+ * otherwise an error from dlfs_sync().
+ */
+int
+cm_log_sync(void)
+{
+	if (!cm_log_available) {
+		return (0);
+	}
+
+	return (dlfs_sync(0));
 }
 
 /* Main initialization routine. */
