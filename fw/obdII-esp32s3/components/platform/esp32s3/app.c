@@ -84,6 +84,17 @@ carmon_app_init(void)
 				    "Log initialization failed: %d", err);
 			} else {
 				ESP_LOGI("carmon", "OBD log opened");
+
+				/*
+				 * Create Task which takes care of flushing
+				 * DLFS cache to SD card.
+				 */
+				err = dlfs_writer_init();
+				if (err != 0) {
+					ESP_LOGW("carmon",
+					    "DLFS writer initialization"
+					    " failed: %d", err);
+				}
 			}
 		}
 

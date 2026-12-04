@@ -131,6 +131,12 @@ typedef struct {
     ((carmon_media_capacity() - DLFS_1STINODE_SECTOR) / DLFS_SECS_PER_INODE)
 
 /* public functions */
+/*
+ * Create the DLFS writer task after opening the log.
+ * Returns 0 on success or ENOMEM if task allocation failed.
+ */
+extern int dlfs_writer_init(void);
+
 /* Initialization routine. */
 extern int dlfs_init(void);
 
