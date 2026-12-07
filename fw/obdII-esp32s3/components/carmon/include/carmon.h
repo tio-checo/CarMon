@@ -41,7 +41,10 @@ extern int cm_log_init(void);
  */
 extern int cm_log_sync(void);
 
-/* Initialization routine. */
+/*
+ * Initialize CarMon state and logging.
+ * Unavailable storage does not prevent initialization.
+ */
 extern int cm_init(void);
 
 /* Returns current operating mode. */
@@ -55,5 +58,11 @@ extern void cm_obd_pid_callback(unsigned char *, int);
 
 /* Processes NMEA sentences received from GPS. */
 extern void cm_gps_callback(char *);
+
+/*
+ * Main service routine.
+ * Called from application task context.
+ */
+extern int cm_main_svc(void);
 
 #endif /* __CARMON_H */

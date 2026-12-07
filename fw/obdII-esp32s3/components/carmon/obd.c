@@ -20,6 +20,10 @@
 #include "utils.h"
 #include "rt_light.h"
 
+#ifdef MCOM_TCP_MODULE
+#include "tcp.h"
+#endif
+
 /* local constants */
 /* number of bytes per one DTC */
 #define	OBD_BYTES_PER_DTC	2
@@ -605,6 +609,14 @@ obd_comm_ecu_svc(void)
 
 	int i, curr_pid, curr_mode;
 
+	BOOL master_connected;
+
+#ifdef MCOM_TCP_MODULE
+	master_connected = tcp_is_connected();
+#else
+	master_connected = bt_is_paired();
+#endif
+
 	switch (obd_ecu_st) {
 	/* machine idle */
 	case OBD_ECU_ST_IDLE: {
@@ -800,11 +812,17 @@ obd_comm_ecu_svc(void)
 	case OBD_ECU_ST_WAIT4CANACTIVE2: {
 		int err;
 
-		if (!obd_can_frame_received) {
+		/*
+		 * Process stop requests even when no CAN frame arrives.
+		 */
+		if (!obd_can_frame_received && !obd_goto_idle_flag) {
 			break;
 		}
 
-		/* Can frame received. Switch CAN to OBD mode. */
+		/*
+		 * Restore normal CAN configuration before resuming
+		 * acquisition or processing the stop request.
+		 */
 		err = can_configure(MODE_NORMAL,
 		    SPEED_500k, 0x01, 0x7df, 0x7c0);
 
@@ -903,8 +921,9 @@ obd_comm_ecu_svc(void)
 		 * has been lost or if master expressed desire to leave
 		 * auto-scan mode.
 		 */
-		if ((!bt_is_paired() && (cm_get_mode() == CM_MODE_ASSISTED))
-		    || obd_goto_idle_flag) {
+		if ((!master_connected &&
+		    cm_get_mode() == CM_MODE_ASSISTED) ||
+		    obd_goto_idle_flag) {
 			obd_autoscan_conf_mode(FALSE);
 
 			break;

@@ -1,4 +1,3 @@
-#include <string.h>
 /*********************************************************************
  *
  * Copyright(c) 2015, 2026
@@ -32,7 +31,11 @@
 #include "rt_light.h"
 #include "utils.h"
 
+#include "esp_log.h"
+#include "esp_timer.h"
+
 #include <errno.h>
+#include <string.h>
 
 /* constants */
 /*
@@ -120,6 +123,9 @@ typedef enum _cm_assisted_state_t {
 } cm_assist_state_t;
 
 /* local variables */
+/* Monotonic time of the last DPF elapsed-time update, in microseconds. */
+static int64_t cm_dpf_time;
+
 /* car state - bit mask */
 static unsigned int cm_car_state;
 
@@ -178,6 +184,23 @@ static void cm_log_cme(char *, unsigned int, unsigned int);
 
 /* Logs dlfs kstats to log device. */
 static void cm_log_dlfs_kstat(void);
+
+/* Returns TRUE when log records may be created. */
+static BOOL cm_log_enabled(void);
+
+/*
+ * Accumulate actual elapsed time between vehicle-speed samples.
+ * Called from the same application task as PID processing.
+ */
+static void
+cm_dpf_time_update(void)
+{
+	int64_t now;
+
+	now = esp_timer_get_time();
+	cm_stv.dpf_dt += (unsigned long)(now - cm_dpf_time);
+	cm_dpf_time = now;
+}
 
 /*
  * Car state machine.
@@ -659,7 +682,7 @@ cm_send_change_mode_result_to_master(int res)
 	if (res == 0) {
 		cm_send_ack_response_to_master();
 	} else {
-		cm_send_nak_response_to_master(res);
+		cm_send_nak_response_to_master(mcom_err_translate(res));
 	}
 }
 
@@ -722,6 +745,15 @@ cm_autonomous_svc(void)
 
 	/* Wait until core services are up and running */
 	case CM_AUTO_ST_WAIT4CORESVC:
+		/*
+		 * Allow interactive operation even when core services
+		 * cannot become ready.
+		 */
+		if (cm_mode_change_requested()) {
+			cm_finish_mode_change();
+			break;
+		}
+
 		if (!pcore_svc_online()) {
 			break;
 		}
@@ -800,13 +832,25 @@ cm_autonomous_svc(void)
 		}
 
 		/*
+		 * OBD acquisition has stopped. Save queued sectors
+		 * and the last partial sector before leaving this mode.
+		 */
+		err = cm_log_sync();
+
+		/*
 		 * Make sure we start with initialization phase
 		 * next time autonomous mode is entered.
 		 */
 		cm_auto_st = CM_AUTO_ST_INIT;
 
-		/* Finish transition. */
+		/*
+		 * Finish transition even if synchronization failed,
+		 * so storage errors do not prevent interactive operation.
+		 */
 		cm_finish_mode_change();
+
+		/* Report the result after the mode has changed. */
+		cm_send_change_mode_result_to_master(err);
 		break;
 	}
 
@@ -853,45 +897,6 @@ cm_assisted_svc(void)
 		cm_finish_mode_change();
 		break;
 	} /* switch */
-
-	return 0;
-}
-
-/*
- * Main service routine.
- */
-static int
-cm_main_svc(void)
-{
-	/* Re-calculate time since last speed OBD PID was received. */
-	cm_stv.dpf_dt += RTL_SERVICE_PERIOD;
-
-	/*
-	 * Start periodically log dlfs kstats once connection to ECU
-	 * has been established.
-	 */
-	if (cm_ecu_pid_logged && rtl_timer_expired(cm_log_timer)) {
-		rtl_timer_init(&cm_log_timer, CM_LOG_PERIOD);
-
-		cm_log_dlfs_kstat();
-	}
-
-	/*
-	 * Invoke appropriate service routine.
-	 */
-	switch (cm_mode) {
-	case CM_MODE_CONFIGURE:
-		cm_config_svc();
-		break;
-
-	case CM_MODE_AUTONOMOUS:
-		cm_autonomous_svc();
-		break;
-
-	case CM_MODE_ASSISTED:
-		cm_assisted_svc();
-		break;
-	}
 
 	return 0;
 }
@@ -1028,6 +1033,10 @@ cm_log_cme(char *event_id, unsigned int value, unsigned int ln)
 	size_t pos;
 	char *ts = pcore_gettime();
 
+	if (!cm_log_enabled()) {
+		return;
+	}
+
 	/*
 	 * Log record is in CSV format as specified in rfc4180:
 	 *
@@ -1109,7 +1118,56 @@ cm_log_dlfs_kstat(void)
 	dlfs_write(0, log_record, pos);
 }
 
+/*
+ * Log records are created only in autonomous mode.
+ */
+static BOOL
+cm_log_enabled(void)
+{
+	return (cm_log_available && cm_mode == CM_MODE_AUTONOMOUS);
+}
+
 /* public functions */
+
+/*
+ * Main service routine.
+ * Called from application task context.
+ */
+int
+cm_main_svc(void)
+{
+	cm_dpf_time_update();
+
+	/*
+	 * Start periodically log dlfs kstats once connection to ECU
+	 * has been established.
+	 */
+	if (cm_log_enabled() && cm_ecu_pid_logged &&
+	    rtl_timer_expired(cm_log_timer)) {
+		rtl_timer_init(&cm_log_timer, CM_LOG_PERIOD);
+
+		cm_log_dlfs_kstat();
+	}
+
+	/*
+	 * Invoke appropriate service routine.
+	 */
+	switch (cm_mode) {
+	case CM_MODE_CONFIGURE:
+		cm_config_svc();
+		break;
+
+	case CM_MODE_AUTONOMOUS:
+		cm_autonomous_svc();
+		break;
+
+	case CM_MODE_ASSISTED:
+		cm_assisted_svc();
+		break;
+	}
+
+	return 0;
+}
 
 /*
  * Processes query from master.
@@ -1208,10 +1266,15 @@ cm_log_sync(void)
 	return (dlfs_sync(0));
 }
 
-/* Main initialization routine. */
+/*
+ * Initialize CarMon state and logging.
+ * Unavailable storage does not prevent initialization.
+ */
 int
 cm_init(void)
 {
+	int err;
+
 	/* Enter 'autonomous mode' after power up. */
 	cm_conf_st = CM_CONF_ST_INIT;
 	cm_auto_st = CM_AUTO_ST_WAIT4CORESVC;
@@ -1223,7 +1286,12 @@ cm_init(void)
 	mcom_response_init(&cm_resp_ack_nak, MCOMM_CM_ID);
 
 	/* Initialize logging; continue even if storage is unavailable. */
-	(void)cm_log_init();
+	err = cm_log_init();
+	if (err != 0) {
+		ESP_LOGW("carmon", "Log initialization failed: %d", err);
+	} else {
+		ESP_LOGI("carmon", "OBD log opened");
+	}
 
 	/* Reset car state. */
 	cm_car_state = 0;
@@ -1231,13 +1299,15 @@ cm_init(void)
 	cm_stv.dpf_speed = 0;
 	cm_stv.dpf_dist = 0;
 
-	/* Used for periodic log of dlfs kstats. */
-	rtl_timer_init(&cm_log_timer, CM_LOG_PERIOD);
+	cm_dpf_time = esp_timer_get_time();
 
+	/* Used for periodic log of dlfs kstats. */
+	return (rtl_timer_init(&cm_log_timer, CM_LOG_PERIOD));
+
+#if 0
 	/* Register and enable main service routine. */
 	rtl_svc_init("CarMon", cm_main_svc, TRUE, TRUE);
-
-	return 0;
+#endif
 }
 
 /* Returns current operating mode. */
@@ -1253,6 +1323,9 @@ cm_obd_pid_callback(unsigned char *d, int ln)
 {
 	static BOOL bt_suspended = FALSE;
 
+	/* Include time spent waiting for the current PID response. */
+	cm_dpf_time_update();
+
 	/*
 	 * Communication with ECU established - turn off Bluetooth module
 	 * if operating in autonomous mode.
@@ -1264,8 +1337,8 @@ cm_obd_pid_callback(unsigned char *d, int ln)
 		bt_suspend();
 	}
 
-	/* Log PID to log device if available. */
-	if (cm_log_available) {
+	/* Log PID only when autonomous logging is enabled. */
+	if (cm_log_enabled()) {
 		cm_log_pid(d, ln);
 
 		cm_ecu_pid_logged = TRUE;
@@ -1292,7 +1365,7 @@ cm_gps_callback(char *d)
 	 * connection to ECU is not established before the logger
 	 * is turned off.
 	 */
-	if (cm_ecu_pid_logged) {
+	if (cm_log_enabled() && cm_ecu_pid_logged) {
 		cm_log_gps(d);
 	}
 }

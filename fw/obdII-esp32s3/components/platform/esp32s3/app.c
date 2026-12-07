@@ -71,30 +71,19 @@ carmon_app_init(void)
 	INIT(pcore_init());
 	INIT(can_init());
 	INIT(obd_init());
+	INIT(cm_init());
 
 	if (!carmon_platform_ready()) {
 		/*
-		 * Enable logging without starting the unported
-		 * CarMon service.
+		 * Prepare the writer task when storage is available.
+		 * Notifications remain disabled at this stage.
 		 */
 		if (dlfs_err == 0) {
-			err = cm_log_init();
+			err = dlfs_writer_init();
 			if (err != 0) {
 				ESP_LOGW("carmon",
-				    "Log initialization failed: %d", err);
-			} else {
-				ESP_LOGI("carmon", "OBD log opened");
-
-				/*
-				 * Create Task which takes care of flushing
-				 * DLFS cache to SD card.
-				 */
-				err = dlfs_writer_init();
-				if (err != 0) {
-					ESP_LOGW("carmon",
-					    "DLFS writer initialization"
-					    " failed: %d", err);
-				}
+				    "DLFS writer initialization"
+				    " failed: %d", err);
 			}
 		}
 
@@ -112,7 +101,9 @@ carmon_app_init(void)
 	INIT(pcore_init());
 */
 	INIT(uapp_init());
+/*
 	INIT(cm_init());
+*/
 	INIT(gps_init());
 
 	return (0);
