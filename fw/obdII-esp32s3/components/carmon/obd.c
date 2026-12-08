@@ -24,6 +24,12 @@
 #include "tcp.h"
 #endif
 
+#include "esp_err.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
 /* local constants */
 /* number of bytes per one DTC */
 #define	OBD_BYTES_PER_DTC	2
@@ -50,6 +56,11 @@
     ((obd_dtc_cache.pkt_num == OBD_DTC_PKT_NUM(dtc_num)) && \
     ((obd_dtc_cache.dtcs[OBD_DTC_CACHE_INDEX(dtc_num)] != 0) || \
     (obd_dtc_cache.dtcs[OBD_DTC_CACHE_INDEX(dtc_num) + 1] != 0)))
+
+/* Autoscan task parameters */
+#define	OBD_AUTOSCAN_PERIOD_US		10000	/* 10ms default period */
+#define	OBD_AUTOSCAN_STACK_SIZE		4096
+#define	OBD_AUTOSCAN_PRIORITY		5
 
 /* local variables */
 /* Type of lower communication layer */
@@ -154,6 +165,51 @@ static struct obd_dtc_cache_t {
 } obd_dtc_cache;
 
 /* local functions */
+
+/*
+ * Called from the esp_timer task on each timer expiration.
+ * Post one counted notification to the autoscan task.
+ */
+static void
+obd_autoscan_timer_cb(void *arg)
+{
+	TaskHandle_t task = arg;
+
+	xTaskNotifyGive(task);
+}
+
+/*
+ * Start the periodic autoscan timer and consume one notification
+ * per iteration. Pending notifications are processed without waiting
+ * for the next timer expiration.
+ *
+ */
+static void
+obd_autoscan_task(void *arg)
+{
+	esp_timer_handle_t timer;
+	unsigned int count = 0;
+	const esp_timer_create_args_t config = {
+		.callback = obd_autoscan_timer_cb,
+		.arg = xTaskGetCurrentTaskHandle(),
+		.dispatch_method = ESP_TIMER_TASK,
+		.name = "obd_autoscan",
+	};
+
+	(void)arg;
+	ESP_ERROR_CHECK(esp_timer_create(&config, &timer));
+	ESP_ERROR_CHECK(esp_timer_start_periodic(timer,
+	    OBD_AUTOSCAN_PERIOD_US));
+
+	for (;;) {
+		(void)ulTaskNotifyTake(pdFALSE, portMAX_DELAY);
+
+		if (++count == 100) {
+			ESP_LOGI("obd", "Autoscan timer: 100 notifications");
+			count = 0;
+		}
+	}
+}
 
 /*
  * Sends data packet to master.
@@ -1614,6 +1670,13 @@ obd_init(void)
 	err = rtl_timer_init(&obd_timer, 0);
 	if (err != 0) {
 		return (err);
+	}
+
+	/* Create auto-scan task */
+	if (xTaskCreatePinnedToCore(obd_autoscan_task, "obd_autoscan",
+	    OBD_AUTOSCAN_STACK_SIZE, NULL, OBD_AUTOSCAN_PRIORITY,
+	    NULL, 1) != pdPASS) {
+		return (ENOMEM);
 	}
 
 #if 0
