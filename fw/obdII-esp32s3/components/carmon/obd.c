@@ -202,7 +202,12 @@ obd_autoscan_task(void *arg)
 	    OBD_AUTOSCAN_PERIOD_US));
 
 	for (;;) {
+		/* Consume timer notifications in every operating mode. */
 		(void)ulTaskNotifyTake(pdFALSE, portMAX_DELAY);
+
+		if (cm_get_mode() != CM_MODE_AUTONOMOUS) {
+			continue;
+		}
 
 		if (++count == 100) {
 			ESP_LOGI("obd", "Autoscan timer: 100 notifications");

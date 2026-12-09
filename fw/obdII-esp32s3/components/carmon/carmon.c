@@ -147,8 +147,8 @@ static struct {
 
 /* structure holding ACK/NAK response to master */
 static mcom_response_t cm_resp_ack_nak;
-/* current mode of operation */
-static cm_mode_t cm_mode;
+/* current mode of operation, also read by the OBD autoscan task. */
+static _Atomic(cm_mode_t) cm_mode;
 /* next mode of operation */
 static cm_mode_t cm_next_mode;
 /*
