@@ -11,6 +11,7 @@
 #include "can_isotp.h"
 #include "can_hal.h"
 #include "carmon.h"
+#include "helpers.h"
 #include "mon.h"
 
 #ifdef KWP2K_MODULE
@@ -30,6 +31,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
 #include "freertos/task.h"
 
 /* local constants */
@@ -63,6 +65,7 @@
 #define	OBD_AUTOSCAN_PERIOD_US		10000	/* 10ms default period */
 #define	OBD_AUTOSCAN_STACK_SIZE		4096
 #define	OBD_AUTOSCAN_PRIORITY		5
+#define	OBD_AUTOSCAN_SAMPLE_QUEUE_SIZE	16
 
 /* local types */
 /* autoscan states */
@@ -75,6 +78,12 @@ typedef enum {
 /* local variables */
 /* Shared between port_task() and the autoscan task. */
 static _Atomic(obd_autoscan_state_t) obd_autoscan_state;
+
+/* The autoscan task produces samples and port_task() consumes them. */
+static QueueHandle_t obd_autoscan_sample_queue;
+static StaticQueue_t obd_autoscan_sample_queue_control;
+static uint8_t obd_autoscan_sample_queue_storage[
+    OBD_AUTOSCAN_SAMPLE_QUEUE_SIZE * sizeof (obd_autoscan_sample_t)];
 
 /* Type of lower communication layer */
 static OBD_COMM_MODE obd_comm_mode;
@@ -216,6 +225,14 @@ obd_autoscan_read_pid(uint8_t pid, uint8_t *response, int capacity, int *len)
 	return (0);
 }
 
+/* Copy one queued sample to port_task() without waiting. */
+BOOL
+obd_autoscan_get_sample(obd_autoscan_sample_t *sample)
+{
+	return (xQueueReceive(obd_autoscan_sample_queue, sample, 0) ==
+	    pdPASS);
+}
+
 /*
  * Called from the esp_timer task on each timer expiration.
  * Post one counted notification to the autoscan task.
@@ -240,7 +257,7 @@ obd_autoscan_task(void *arg)
 	esp_timer_handle_t timer;
 
 	/* OBD response packet */
-	uint8_t response[OBD_ECU_PACKET_MAXLN];
+	obd_autoscan_sample_t sample = { 0 };
 
 	const esp_timer_create_args_t config = {
 		.callback = obd_autoscan_timer_cb,
@@ -257,7 +274,7 @@ obd_autoscan_task(void *arg)
 	for (;;) {
 		obd_autoscan_state_t state;
 		uint8_t pid;
-		int len, err;
+		int err;
 
 		/* Consume timer notifications in every operating mode. */
 		(void)ulTaskNotifyTake(pdFALSE, portMAX_DELAY);
@@ -279,16 +296,25 @@ obd_autoscan_task(void *arg)
 		}
 
 		pid = obd_autoscan_get_curr_pid();
-		err = obd_autoscan_read_pid(pid, response, sizeof (response),
-		    &len);
+		err = obd_autoscan_read_pid(pid, sample.data,
+		    sizeof (sample.data), &sample.len);
+		if (err == 0) {
+			/* Timestamp the complete response before queuing it. */
+			err = get_curr_hrtime(&sample.received_at);
+		}
 		obd_autoscan_move_to_next_pid();
 
-		if (err == 0) {
-			ESP_LOGD("obd", "Autoscan PID %02X: %d data bytes",
-			    (unsigned int)pid, len - 2);
-		} else {
+		if (err != 0) {
 			ESP_LOGD("obd", "Autoscan PID %02X failed: %d",
 			    (unsigned int)pid, err);
+			continue;
+		}
+
+		/* Keep sampling even when port_task() falls behind. */
+		if (xQueueSend(obd_autoscan_sample_queue, &sample, 0) !=
+		    pdPASS) {
+			ESP_LOGD("obd", "Autoscan queue full, dropped PID %02X",
+			    (unsigned int)pid);
 		}
 	}
 }
@@ -451,7 +477,7 @@ obd_ecu_get_pid(int mode, int pid, unsigned char **d, int *ln)
 		 * Pass PID number as well.
 		 */
 		if (!OBD_IS_FREEZE_FRAME) {
-			cm_obd_pid_callback(obd_data + 1, obd_ln - 1);
+			cm_obd_pid_callback(obd_data + 1, obd_ln - 1, NULL);
 		}
 
 		return 0;
@@ -1777,6 +1803,15 @@ obd_init(void)
 	err = rtl_timer_init(&obd_timer, 0);
 	if (err != 0) {
 		return (err);
+	}
+
+	/* Allocate the autoscan sample queue before starting its producer. */
+	obd_autoscan_sample_queue = xQueueCreateStatic(
+	    OBD_AUTOSCAN_SAMPLE_QUEUE_SIZE, sizeof (obd_autoscan_sample_t),
+	    obd_autoscan_sample_queue_storage,
+	    &obd_autoscan_sample_queue_control);
+	if (obd_autoscan_sample_queue == NULL) {
+		return (ENOMEM);
 	}
 
 	/* Create auto-scan task */

@@ -13,6 +13,8 @@
 #include "GenericTypeDefs.h"
 #include "can_hal.h"
 
+#include <sys/time.h>
+
 /* ECU submodule IDs */
 #define	ECU_OBD_ID		'O'	/* OBD module */
 
@@ -250,6 +252,16 @@ typedef struct _obd_pid_groups_t {
 	/* group state */
 	obd_pid_group_t	group[OBD_PID_GROUP_NUM];
 } obd_pid_groups_t;
+
+/* Complete ISO-TP response and its UTC reception time. */
+typedef struct {
+	struct timeval	received_at;
+	int		len;
+	unsigned char	data[OBD_ECU_PACKET_MAXLN];
+} obd_autoscan_sample_t;
+
+/* Receive one queued sample from port_task() without waiting. */
+extern BOOL obd_autoscan_get_sample(obd_autoscan_sample_t *);
 
 /* Initialization routine */
 extern int obd_init(void);

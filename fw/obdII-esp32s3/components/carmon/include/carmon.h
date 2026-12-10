@@ -9,6 +9,8 @@
 
 #include "GenericTypeDefs.h"
 
+#include <sys/time.h>
+
 /* Carmon module commands */
 #define	CM_CMD_CONF		'C'	/* configure the module */
 
@@ -53,8 +55,12 @@ extern cm_mode_t cm_get_mode(void);
 /* Processes query from master. */
 extern int cm_process_query(char *, int);
 
-/* Processes PID values received from ECU. */
-extern void cm_obd_pid_callback(unsigned char *, int);
+/*
+ * Process a PID and its raw data. If received_at is NULL,
+ * use the current time for logging.
+ */
+extern void cm_obd_pid_callback(unsigned char *, int,
+    const struct timeval *);
 
 /* Processes NMEA sentences received from GPS. */
 extern void cm_gps_callback(char *);

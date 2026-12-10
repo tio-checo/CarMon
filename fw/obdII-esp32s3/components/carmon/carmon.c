@@ -36,6 +36,7 @@
 
 #include <errno.h>
 #include <string.h>
+#include <time.h>
 
 /* constants */
 /*
@@ -180,7 +181,7 @@ static rtl_timer_t *cm_log_timer;
 /* local functions */
 
 /* Logs Carmon Event to log device. */
-static void cm_log_cme(char *, unsigned int, unsigned int);
+static void cm_log_cme(char *, unsigned int, unsigned int, const char *);
 
 /* Logs dlfs kstats to log device. */
 static void cm_log_dlfs_kstat(void);
@@ -209,7 +210,7 @@ cm_dpf_time_update(void)
  * should be presented to user.
  */
 static void
-cm_update_car_state(unsigned char *d, int ln)
+cm_update_car_state(unsigned char *d, int ln, const char *ts)
 {
 	/* Take desired action based on PID value received. */
 	switch (d[0]) {
@@ -353,7 +354,7 @@ cm_update_car_state(unsigned char *d, int ln)
 				 * Log distance from the last DPF rejuvenation.
 				 */
 				cm_log_cme(CM_CME_ID_DPF_DIST,
-				    cm_stv.dpf_dist_saved, 2);
+				    cm_stv.dpf_dist_saved, 2, ts);
 			}
 
 			/*
@@ -731,6 +732,23 @@ cm_config_svc(void)
 }
 
 /*
+ * Process autoscanned PIDs. Drain the entire
+ * queue when the autoscan task has acknowledged a stop.
+ */
+static void
+cm_process_autoscan_samples(void)
+{
+	obd_autoscan_sample_t sample;
+
+	/* Process all autoscanned PIDs - drain the queue */
+	while (obd_autoscan_get_sample(&sample)) {
+		/* Skip the positive-response service byte. */
+		cm_obd_pid_callback(sample.data + 1, sample.len - 1,
+		    &sample.received_at);
+	}
+}
+
+/*
  * Service routine handling 'Autonomous mode'
  */
 static int
@@ -859,6 +877,9 @@ cm_autonomous_svc(void)
 		 */
 		if (cm_mode_change_requested()) {
 			cm_auto_st = CM_AUTO_ST_WAIT4IDLE;
+		} else {
+			/* Process autoscanned OBD PIDs */
+			cm_process_autoscan_samples();
 		}
 
 		break;
@@ -868,6 +889,9 @@ cm_autonomous_svc(void)
 		if (obd_autoscan_stop() == EAGAIN) {
 			break;
 		}
+
+		/* Process autoscanned OBD PIDs. */
+		cm_process_autoscan_samples();
 
 		/*
 		 * OBD acquisition has stopped. Save queued sectors
@@ -974,11 +998,9 @@ cm_conf(char *data, int ln)
 }
 
 /* Logs PID value to log device. */
-static void
-cm_log_pid(unsigned char *d, int ln)
+static BOOL
+cm_log_pid(unsigned char *d, int ln, const char *ts)
 {
-	char *ts = pcore_gettime();
-
 	/*
 	 * Save PID value to log device.
 	 * Log record is in CSV format as specified in rfc4180:
@@ -1028,7 +1050,7 @@ cm_log_pid(unsigned char *d, int ln)
 	 * dlfs_write() is non-blocking function, so can be called
 	 * from interrupt context.
 	 */
-	dlfs_write(0, log_record, strlen(log_record));
+	return (dlfs_write(0, log_record, strlen(log_record)) > 0);
 }
 
 /* Logs GPS data to log device. */
@@ -1066,12 +1088,11 @@ cm_log_gps(char *d)
 
 /* Logs Carmon Event to log device. */
 static void
-cm_log_cme(char *event_id, unsigned int value, unsigned int ln)
+cm_log_cme(char *event_id, unsigned int value, unsigned int ln, const char *ts)
 {
 	size_t pos;
-	char *ts = pcore_gettime();
 
-	if (!cm_log_enabled()) {
+	if (ts == NULL) {
 		return;
 	}
 
@@ -1355,11 +1376,17 @@ cm_get_mode(void)
 	return cm_mode;
 }
 
-/* Processes PID values received from ECU. */
+/*
+ * Process current PID in port_task(). The timestamp of a queued
+ * sample is the time when the complete response was received.
+ */
 void
-cm_obd_pid_callback(unsigned char *d, int ln)
+cm_obd_pid_callback(unsigned char *d, int ln, const struct timeval *received_at)
 {
 	static BOOL bt_suspended = FALSE;
+
+	char received_ts[18];
+	const char *ts = NULL;
 
 	/* Include time spent waiting for the current PID response. */
 	cm_dpf_time_update();
@@ -1368,8 +1395,7 @@ cm_obd_pid_callback(unsigned char *d, int ln)
 	 * Communication with ECU established - turn off Bluetooth module
 	 * if operating in autonomous mode.
 	 */
-	if (!bt_suspended &&
-	    cm_get_mode() == CM_MODE_AUTONOMOUS) {
+	if (!bt_suspended && cm_get_mode() == CM_MODE_AUTONOMOUS) {
 		bt_suspended = TRUE;
 
 		bt_suspend();
@@ -1377,13 +1403,29 @@ cm_obd_pid_callback(unsigned char *d, int ln)
 
 	/* Log PID only when autonomous logging is enabled. */
 	if (cm_log_enabled()) {
-		cm_log_pid(d, ln);
+		if (received_at == NULL) {
+			ts = pcore_gettime();
+		} else {
+			time_t sec = received_at->tv_sec;
+			struct tm utc;
 
-		cm_ecu_pid_logged = TRUE;
+			if (gmtime_r(&sec, &utc) != NULL &&
+			    strftime(received_ts, sizeof (received_ts),
+			    "%Y%m%d%H%M%S", &utc) == 14) {
+				long2str(received_at->tv_usec / 1000,
+				    received_ts + 14, 3, TRUE);
+				received_ts[17] = '\0';
+				ts = received_ts;
+			}
+		}
+
+		if (ts != NULL && cm_log_pid(d, ln, ts)) {
+			cm_ecu_pid_logged = TRUE;
+		}
 	}
 
 	/* Update car state. */
-	cm_update_car_state(d, ln);
+	cm_update_car_state(d, ln, ts);
 
 	/* Pass received PID value to alarm framework. */
 	cm_alarm_process(d, ln);
