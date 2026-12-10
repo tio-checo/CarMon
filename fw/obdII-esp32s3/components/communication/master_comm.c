@@ -332,6 +332,7 @@ mcom_decode_packet(void)
 	    mcom_co.rx_buf[0] != MCOMM_PIC_ID &&
 	    mcom_co.rx_buf[0] != MCOMM_CAN_ID &&
 	    mcom_co.rx_buf[0] != MCOMM_ECU_ID &&
+	    mcom_co.rx_buf[0] != MCOMM_CM_ID &&
 	    mcom_co.rx_buf[0] != MCOM_CMD_QUIT &&
 	    mcom_co.rx_buf[0] != MCOM_CMD_DIAG_MODE) {
 		mcom_prepare_nak_response(&mcom_resp, MCOM_NAK_UNKNOWN_IDCMD);

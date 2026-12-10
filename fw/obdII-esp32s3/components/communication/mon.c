@@ -193,7 +193,7 @@ static int mon_tx_error;
 #endif
 
 /* TRUE if running in diagnostic mode */
-static BOOL mon_diag_mode_enabled;
+static _Atomic(BOOL) mon_diag_mode_enabled;
 #ifndef MCOM_TCP_MODULE
 /* original communication speed of diagnostic communication port */
 static int mon_old_speed;

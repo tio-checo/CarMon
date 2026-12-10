@@ -266,6 +266,12 @@ extern int obd_can_rx_cb(can_frame_t *);
 /* Activates or deactivates PID autoscan mode. */
 extern int obd_autoscan_conf_mode(BOOL);
 
+/* Enable the autonomous acquisition task. */
+extern void obd_autoscan_start(void);
+
+/* Request a stop. Returns EAGAIN until the task is idle. */
+extern int obd_autoscan_stop(void);
+
 /* Configures PID groups for autoscan mode. */
 extern int obd_autoscan_conf_pidg(void *, int, BOOL);
 

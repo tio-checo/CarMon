@@ -8,8 +8,10 @@
 #include <errno.h>
 
 #include "bt.h"
+#include "can_isotp.h"
 #include "can_hal.h"
 #include "carmon.h"
+#include "mon.h"
 
 #ifdef KWP2K_MODULE
 #include "kwp2k.h"
@@ -62,7 +64,18 @@
 #define	OBD_AUTOSCAN_STACK_SIZE		4096
 #define	OBD_AUTOSCAN_PRIORITY		5
 
+/* local types */
+/* autoscan states */
+typedef enum {
+	OBD_AUTOSCAN_IDLE = 0,
+	OBD_AUTOSCAN_RUNNING,
+	OBD_AUTOSCAN_STOPPING
+} obd_autoscan_state_t;
+
 /* local variables */
+/* Shared between port_task() and the autoscan task. */
+static _Atomic(obd_autoscan_state_t) obd_autoscan_state;
+
 /* Type of lower communication layer */
 static OBD_COMM_MODE obd_comm_mode;
 
@@ -166,6 +179,43 @@ static struct obd_dtc_cache_t {
 
 /* local functions */
 
+static int obd_autoscan_get_curr_pid(void);
+static void obd_autoscan_move_to_next_pid(void);
+
+/*
+ * Read one current PID in autoscan mode.
+ * On success, response contains the service, PID and raw value.
+ */
+static int
+obd_autoscan_read_pid(uint8_t pid, uint8_t *response, int capacity, int *len)
+{
+	static const can_isotp_addr_t addr = {
+		.tx_id = 0x7df,
+		.rx_id = 0x7e8,
+	};
+	const uint8_t request[] = {
+		OBD_GET_MODE_FROM_PID(pid), pid
+	};
+	int err;
+
+	err = can_isotp_send(&addr, request, sizeof (request), 100);
+	if (err != 0) {
+		return (err);
+	}
+
+	err = can_isotp_recv(&addr, response, capacity, len, 200);
+	if (err != 0) {
+		return (err);
+	}
+
+	if (*len < 3 || response[0] != (request[0] | 0x40) ||
+	    response[1] != pid) {
+		return (EPROTO);
+	}
+
+	return (0);
+}
+
 /*
  * Called from the esp_timer task on each timer expiration.
  * Post one counted notification to the autoscan task.
@@ -188,7 +238,10 @@ static void
 obd_autoscan_task(void *arg)
 {
 	esp_timer_handle_t timer;
-	unsigned int count = 0;
+
+	/* OBD response packet */
+	uint8_t response[OBD_ECU_PACKET_MAXLN];
+
 	const esp_timer_create_args_t config = {
 		.callback = obd_autoscan_timer_cb,
 		.arg = xTaskGetCurrentTaskHandle(),
@@ -202,16 +255,40 @@ obd_autoscan_task(void *arg)
 	    OBD_AUTOSCAN_PERIOD_US));
 
 	for (;;) {
+		obd_autoscan_state_t state;
+		uint8_t pid;
+		int len, err;
+
 		/* Consume timer notifications in every operating mode. */
 		(void)ulTaskNotifyTake(pdFALSE, portMAX_DELAY);
 
-		if (cm_get_mode() != CM_MODE_AUTONOMOUS) {
+		state = obd_autoscan_state;
+		if (state == OBD_AUTOSCAN_STOPPING) {
+			/* Acknowledge the stop between CAN exchanges. */
+			obd_autoscan_state = OBD_AUTOSCAN_IDLE;
 			continue;
 		}
 
-		if (++count == 100) {
-			ESP_LOGI("obd", "Autoscan timer: 100 notifications");
-			count = 0;
+		/*
+		 * Autonomous autoscan mode disabled, do not proceed with getting PIDs
+		 */
+		if (state != OBD_AUTOSCAN_RUNNING ||
+		    cm_get_mode() != CM_MODE_AUTONOMOUS ||
+		    mon_is_diag_mode()) {
+			continue;
+		}
+
+		pid = obd_autoscan_get_curr_pid();
+		err = obd_autoscan_read_pid(pid, response, sizeof (response),
+		    &len);
+		obd_autoscan_move_to_next_pid();
+
+		if (err == 0) {
+			ESP_LOGD("obd", "Autoscan PID %02X: %d data bytes",
+			    (unsigned int)pid, len - 2);
+		} else {
+			ESP_LOGD("obd", "Autoscan PID %02X failed: %d",
+			    (unsigned int)pid, err);
 		}
 	}
 }
@@ -1229,6 +1306,31 @@ obd_conf(char *data, int ln)
 }
 
 /* global functions */
+
+/*
+ * Enable autoscan mode.
+ */
+void
+obd_autoscan_start(void)
+{
+	obd_autoscan_state = OBD_AUTOSCAN_RUNNING;
+}
+
+/*
+ * Stop autoscan mode. Return EAGAIN until the autoscan
+ * task has returned from its current exchange and acknowledged idle.
+ */
+int
+obd_autoscan_stop(void)
+{
+	obd_autoscan_state_t state = obd_autoscan_state;
+
+	if (state == OBD_AUTOSCAN_RUNNING) {
+		obd_autoscan_state = OBD_AUTOSCAN_STOPPING;
+	}
+
+	return (state == OBD_AUTOSCAN_IDLE ? 0 : EAGAIN);
+}
 
 /*
  * Callback routine processing received CAN frames.

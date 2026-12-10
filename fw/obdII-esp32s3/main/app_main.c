@@ -59,14 +59,28 @@ port_task(void *arg)
 		pcore_svc();
 
 		if (!mon_is_diag_mode()) {
-			/* Handle analyzer timing independently of reception. */
+			/* Handle CarMon operating-mode transitions. */
+			cm_main_svc();
+
+			/* Flush queued DLFS sectors from task context. */
+			dlfs_flush_ul_svc();
+
+			/* If in autonomous mode, do not touch CAN */
+			if (cm_get_mode() == CM_MODE_AUTONOMOUS) {
+				continue;
+			}
+
+			/*
+			 * Handle analyzer timing independently
+			 * of reception.
+			 */
 			can_snoop_cb();
 
 			err = 0;
 
 			/*
-			 * Leave response frames queued for synchronous
-			 * OBD reception while its response window is active.
+			 * Leave response frames queued while
+			 * the OBD response window is active.
 			 */
 			if (!can_obd_rx_active()) {
 				err = can_receive(&frame, 0);
@@ -75,12 +89,6 @@ port_task(void *arg)
 			if (err == 0 || err == EAGAIN) {
 				obd_svc();
 			}
-
-			/* Handle CarMon operating-mode transitions. */
-			cm_main_svc();
-
-			/* Flush queued DLFS sectors from task context. */
-			dlfs_flush_ul_svc();
 		}
 	}
 }
