@@ -1,9 +1,8 @@
-#include "carmon_platform.h"
 /*********************************************************************
  *
  * Implements GPS service
  *
- * Communicates with L80 Quectel GPS module via Bluetooth.
+ * Communicates with L80 Quectel GPS module via K-line.
  * Receives data in NMEA0183 format and logs them to the log device.
  *
  * Format of NMEA0183 sentence:
@@ -16,10 +15,9 @@
  *********************************************************************/
 
 
-#include "bt.h"
 #include "carmon.h"
+#include "carmon_platform.h"
 #include "pic_core.h"
-#include "rt_light.h"
 #include "utils.h"
 #include "gps.h"
 
@@ -351,15 +349,17 @@ gps_rx_svc(unsigned char ch)
 static int
 gps_getchar_uart(unsigned char *ch)
 {
-    return carmon_gps_uart_read(ch);
+    return gps_uart_read(ch);
 }
+
+/* global functions */
 
 /*
  * Main service routine.
  *
  * Receives NMEA sentences from GPS and logs them to the log device.
  */
-static int
+void
 gps_main_svc(void)
 {
 	unsigned char ch;
@@ -368,28 +368,18 @@ gps_main_svc(void)
 	 * If there is a character from GPS module available,
 	 * let receive service routine process it.
 	 * Dry out HW receive buffer.
-	 * GPS can be connected either via Bluetooth or K-line.
-	 * It is up to the user to make sure that only one
-	 * type of connection is used.
+	 * GPS is connected via K-line.
 	 */
-	while (bt_getchar_gps(&ch) == 0) {
-		gps_rx_svc(ch);
-	}
-
 	while (gps_getchar_uart(&ch) == 0) {
 		gps_rx_svc(ch);
 	}
-
-	return 0;
 }
-
-/* global functions */
 
 /* Main initialization routine. */
 int
 gps_init(void)
 {
-    int err = carmon_gps_uart_init();
+    int err = gps_uart_init();
     if (err != 0) return err;
 
 	/* Initialize GPS state machine. */
@@ -403,13 +393,6 @@ gps_init(void)
 
 	/* Clear check sum error counter. */
 	gps_chsum_err = 0;
-
-	/*
-	 * Register and enable main service routine.
-	 * Disabled in diag mode, so that UART can be used
-	 * as diag port by diag service.
-	 */
-	rtl_svc_init("GPS", gps_main_svc, TRUE, FALSE);
 
 	return 0;
 }
@@ -448,14 +431,6 @@ gps_print_diag_info(int (*print_str)(const char *))
 	/* header */
 	print_str("-------------------------------------\r\n");
 
-	/* BT status */
-	snprintf(s, sizeof(s), "BT paired: %s\r\n",
-	    bt_is_paired() ? "Yes" : "No");
-	print_str(s);
-	snprintf(s, sizeof(s), "Paired with GPS: %s\r\n",
-	    bt_is_paired_with_gps() ? "Yes" : "No");
-	print_str(s);
-
 	/* Number of checksum errors. */
 	snprintf(s, sizeof(s), "Chsum errors: %lu\r\n", gps_chsum_err);
 	print_str(s);
@@ -483,6 +458,6 @@ gps_print_diag_info(int (*print_str)(const char *))
 int
 gps_suspend(void)
 {
-    return carmon_gps_uart_suspend();
+    return gps_uart_suspend();
 }
 

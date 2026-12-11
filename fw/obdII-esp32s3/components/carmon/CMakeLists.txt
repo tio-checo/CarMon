@@ -12,11 +12,12 @@ idf_component_register(
          "../platform/i2c_hal.c" "../platform/can_hal.c"
          "../platform/esp32s3/board.c" "../platform/esp32s3/app.c" "../platform/esp32s3/unported.c"
          "../platform/esp32s3/can_twai.c"
+         "../platform/esp32s3/gps_uart.c"
     INCLUDE_DIRS "include" "../communication/include" "../devices/include"
                  "../storage/include" "../rtl/include" "../platform/include"
     PRIV_REQUIRES esp_driver_gpio esp_driver_gptimer esp_driver_i2c esp_timer freertos
                   esp_wifi esp_event esp_netif nvs_flash lwip
-                  sdmmc esp_driver_sdmmc esp_driver_twai)
+                  sdmmc esp_driver_sdmmc esp_driver_twai esp_driver_uart)
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
     OBDCONV_BOARD OBD_MODULE CANHAL_MODULE CARMON_MODULE
     I2CHAL_MODULE PCF8563_MODULE LCDTERM_MODULE DLFS_MODULE GPS_MODULE EE24_MODULE MCOM_TCP_MODULE)

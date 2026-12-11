@@ -9,6 +9,7 @@
 #include "can_snoop.h"
 #include "carmon.h"
 #include "dlfs.h"
+#include "gps.h"
 #include "master_comm.h"
 #include "mon.h"
 #include "obd.h"
@@ -61,6 +62,9 @@ port_task(void *arg)
 		if (!mon_is_diag_mode()) {
 			/* Handle CarMon operating-mode transitions. */
 			cm_main_svc();
+
+			/* Handle data received from GPS */
+			gps_main_svc();
 
 			/* Flush queued DLFS sectors from task context. */
 			dlfs_flush_ul_svc();

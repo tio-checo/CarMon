@@ -73,6 +73,12 @@ carmon_app_init(void)
 	INIT(obd_init());
 	INIT(cm_init());
 
+	/* Initialize GPS receiver */
+	err = gps_init();
+	if (err != 0) {
+		ESP_LOGW("carmon", "GPS initialization failed: %d", err);
+	}
+
 	if (!carmon_platform_ready()) {
 		/*
 		 * Prepare the writer task when storage is available.
@@ -103,8 +109,8 @@ carmon_app_init(void)
 	INIT(uapp_init());
 /*
 	INIT(cm_init());
-*/
 	INIT(gps_init());
+*/
 
 	return (0);
 }

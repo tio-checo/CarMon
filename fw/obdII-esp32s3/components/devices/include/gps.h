@@ -26,6 +26,8 @@
 
 /* Initialization routine. */
 extern int gps_init(void);
+/* Main service routine. */
+extern void gps_main_svc(void);
 /* Returns status of GPS device. */
 extern int gps_get_status(void);
 /* Returns current course - obtained from RMC sentence. */

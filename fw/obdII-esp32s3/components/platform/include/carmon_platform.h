@@ -14,7 +14,22 @@ bool carmon_platform_ready(void);
 int carmon_app_init(void);
 void carmon_request_restart(void);
 bool carmon_restart_requested(void);
-int carmon_gps_uart_init(void);
-int carmon_gps_uart_read(unsigned char *ch);
-int carmon_gps_uart_suspend(void);
+
+/*
+ * Set up UART1 for NMEA reception from K_RX.
+ * The K-line transmitter is left idle.
+ */
+extern int gps_uart_init(void);
+
+/*
+ * Read one buffered byte without waiting. Call from task context.
+ * An empty receive buffer is reported as EAGAIN.
+ */
+extern int gps_uart_read(unsigned char *);
+
+/*
+ * Stop receiving and release the UART driver's resources.
+ * Call after the GPS service has stopped reading.
+ */
+extern int gps_uart_suspend(void);
 #endif

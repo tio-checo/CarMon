@@ -46,6 +46,3 @@ int uapp_svc(void) { return ENOTSUP; }
 int usbsacm_getchar(unsigned char *c) { return ENOTSUP; }
 int usbsacm_putchar(unsigned char c, BOOL b) { return ENOTSUP; }
 int usbsacm_putchars(unsigned char c, BOOL b) { return ENOTSUP; }
-int carmon_gps_uart_init(void) { return ENOTSUP; }
-int carmon_gps_uart_read(unsigned char *c) { return ENOTSUP; }
-int carmon_gps_uart_suspend(void) { return ENOTSUP; }
