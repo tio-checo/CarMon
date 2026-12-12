@@ -64,9 +64,6 @@
 
 #include "carmon_media.h"
 
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-
 #include <errno.h>
 #include <inttypes.h>
 #include <sys/time.h>
@@ -77,10 +74,6 @@
 #include <string.h>
 
 /* constants */
-
-#define	DLFS_WRITER_STACK_SIZE	4096
-#define	DLFS_WRITER_PRIORITY	2
-#define	DLFS_WRITER_CPU		1
 
 /* macros */
 
@@ -95,9 +88,6 @@
 /* types */
 
 /* local variables */
-
-/* Handle of the task processing queued sectors. */
-static TaskHandle_t dlfs_writer_handle;
 
 /* Statistics */
 static struct dlfs_kstat_t {
@@ -157,23 +147,6 @@ static int	dlfs_ul_flush_buf_num;
 static dlfs_buf_cache_entry_t dlfs_buf_cache[DLFS_BUF_CACHE_SIZE];
 
 /* local functions */
-
-/*
- * Write one queued sector for each notification.
- * Notifications are consumed individually, preserving their count.
- */
-static void
-dlfs_writer_task(void *arg)
-{
-	(void)arg;
-
-	for (;;) {
-		(void)ulTaskNotifyTake(pdFALSE, portMAX_DELAY);
-
-		/* Process one queued sector. */
-		dlfs_flush_ul_svc();
-	}
-}
 
 /*
  * Populates DLFS magic word.
@@ -522,30 +495,6 @@ dlfs_flush(unsigned long long sec, BOOL write_eof_mark, BOOL update_inode_time)
 }
 
 /* global functions */
-
-/*
- * Create the DLFS writer task.
- * Called once from application initialization after opening the log.
- *
- * Returns:
- *   0       Task created or already initialized.
- *   ENOMEM  Task allocation failed.
- */
-int
-dlfs_writer_init(void)
-{
-	if (dlfs_writer_handle != NULL) {
-		return (0);
-	}
-
-	if (xTaskCreatePinnedToCore(dlfs_writer_task, "dlfs_writer",
-	    DLFS_WRITER_STACK_SIZE, NULL, DLFS_WRITER_PRIORITY,
-	    &dlfs_writer_handle, DLFS_WRITER_CPU) != pdPASS) {
-		return (ENOMEM);
-	}
-
-	return (0);
-}
 
 /*
  * Initialization routine.

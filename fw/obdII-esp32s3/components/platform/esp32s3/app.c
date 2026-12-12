@@ -80,19 +80,6 @@ carmon_app_init(void)
 	}
 
 	if (!carmon_platform_ready()) {
-		/*
-		 * Prepare the writer task when storage is available.
-		 * Notifications remain disabled at this stage.
-		 */
-		if (dlfs_err == 0) {
-			err = dlfs_writer_init();
-			if (err != 0) {
-				ESP_LOGW("carmon",
-				    "DLFS writer initialization"
-				    " failed: %d", err);
-			}
-		}
-
 		return (ENOTSUP);
 	}
 /*
