@@ -107,6 +107,7 @@ MON_ST_BLUETOOTH	/* Bluetooth menu */
 #define MON_DIAG_MAIN_MENU \
     "------------------------\n\r" \
     "[1] SD card\n\r" \
+    "[g] GPS\n\r" \
     "[e] Dump EEPROM\n\r" \
     "[r] Read pcf8563 registers\n\r" \
     "[0] Quit diagnostic mode\n\r" \
@@ -606,6 +607,7 @@ mon_main_menu(unsigned char ch)
 		}
 
 		break;
+#endif /*  MCOM_TCP_MODULE */
 
 	/* GPS module. */
 	case 'g':
@@ -615,7 +617,6 @@ mon_main_menu(unsigned char ch)
 		mon_print_str("GPS not available\r\n");
 #endif
 		break;
-#endif /*  MCOM_TCP_MODULE */
 
 	/* EEPROM */
 	case 'e':
