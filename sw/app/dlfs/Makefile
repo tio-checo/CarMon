@@ -1,39 +1,45 @@
-CC= gcc
+CC= cc
 
 # build directory
-BUILD_DIR= build
+BUILD_DIR= build.macos
 
 # project directories containing header files
 HEADER_DIRS= -I./
 
-# compiler flags
-CFLAGS= -Wall -m64 $(HEADER_DIRS)
-
-# linker flags
-LDFLAGS= -m64
+# build for the compiler's native architecture
+CFLAGS= -Wall $(HEADER_DIRS)
+LDFLAGS=
 
 OBJDUMP= $(BUILD_DIR)/dump.o
 OBJFORMAT= $(BUILD_DIR)/format.o
 
-APPDUMP = dlfsdump
-APPFORMAT = dlfsformat
+APPDUMP= dlfsdump
+APPFORMAT= dlfsformat
 
-all: $(BUILD_DIR) $(APPDUMP) $(APPFORMAT)
+.PHONY: all clean $(APPDUMP) $(APPFORMAT)
+
+# format.c still requires its platform-specific port.
+all: $(BUILD_DIR)/$(APPDUMP)
 
 $(BUILD_DIR):
-	[[ ! -d $@ ]] && mkdir $@
+	mkdir -p $@
 
-$(APPDUMP): $(OBJDUMP)
-	$(CC) $(LDFLAGS) -o $(BUILD_DIR)/$@ $(OBJDUMP)
+$(APPDUMP): $(BUILD_DIR)/$(APPDUMP)
 
-$(BUILD_DIR)/dump.o: dump.c
-	$(CC) -o $@ -c $(CFLAGS) $?
+$(BUILD_DIR)/$(APPDUMP): $(OBJDUMP)
+	$(CC) $(LDFLAGS) -o $@ $(OBJDUMP)
 
-$(APPFORMAT): $(OBJFORMAT)
-	$(CC) $(LDFLAGS) -o $(BUILD_DIR)/$@ $(OBJFORMAT)
+$(OBJDUMP): dump.c dlfs.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c -o $@ $<
 
-$(BUILD_DIR)/format.o: format.c
-	$(CC) -o $@ -c $(CFLAGS) $?
+$(APPFORMAT): $(BUILD_DIR)/$(APPFORMAT)
+
+$(BUILD_DIR)/$(APPFORMAT): $(OBJFORMAT)
+	$(CC) $(LDFLAGS) -o $@ $(OBJFORMAT)
+
+$(OBJFORMAT): format.c dlfs.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c -o $@ $<
 
 clean:
-	$(RM) $(BUILD_DIR)/*
+	$(RM) $(OBJDUMP) $(OBJFORMAT) \
+	    $(BUILD_DIR)/$(APPDUMP) $(BUILD_DIR)/$(APPFORMAT)
