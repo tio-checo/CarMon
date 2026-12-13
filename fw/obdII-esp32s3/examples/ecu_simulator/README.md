@@ -2,8 +2,10 @@
 
 A standalone application for a second ESP32-S3 CarMon board. It simulates
 one ECU and returns fixed values for all **21 PIDs** in the logger's known
-extended autoscan configuration. This also covers all 15 PIDs in the
+extended autoscan configuration. This also covers all 21 PIDs in the
 fallback `CM_AUTOSCAN_PIDG` list in `components/carmon/carmon.c`.
+It also simulates a stationary GPS receiver over K-line, using UTC obtained
+from an NTP server over Wi-Fi.
 
 ## Shared code
 
@@ -12,10 +14,11 @@ The build directly compiles these main-project sources:
 - `components/platform/esp32s3/can_twai.c`: CAN controller, RX and TX;
 - `components/platform/esp32s3/board.c`: GPIO and transceiver initialization;
 - `components/communication/can_isotp.c`: synchronous ISO-TP transport;
+- `components/communication/wifi.c`: station connection and reconnection;
 - headers defining GPIO pins, CAN frames, OBD services and PID numbers.
 
 Sources are shared, not copied. The simulator does not use `can_hal.c`,
-`obd.c`, RTL, Wi-Fi, EEPROM, RTC or SD. Those peripherals are not required.
+`obd.c`, RTL, EEPROM, RTC or SD. Those peripherals are not required.
 Local `main/ecu_sim_pid.c` supplies the simulated OBD payloads, independently
 of CAN framing and ISO-TP segmentation.
 
@@ -34,17 +37,50 @@ Replace `/dev/cu.usbmodemXXXX` with the port of the **simulator board**.
 Each application has its own `build` and `sdkconfig`. Console output uses
 internal USB Serial/JTAG.
 
+Before building, run `idf.py menuconfig` in this application's directory and
+set the station SSID and password under **ECU simulator**. Credentials are
+stored in the ignored local `sdkconfig` and compiled into the firmware.
+`ecu_sim_time.c` starts the shared Wi-Fi backend on CPU0 and waits for NTP
+from `pool.ntp.org`. After the first synchronization it releases the SNTP
+client and initialization task; the system clock keeps running. CAN starts
+immediately on CPU1 and continues while Wi-Fi or NTP is unavailable.
+
 ## Wiring and addressing
 
 Connect CAN H, CAN L and GND between both boards. Use 120 ohm termination
 at both ends, accounting for resistors already fitted. Both boards must
-use 500 kbit/s. The logger must be in normal mode to acknowledge responses;
-do not use loopback or listen-only for this exchange.
+use 500 kbit/s. Use normal mode on the logger for OBD exchanges. Simulator
+builds enable TWAI self-test so transmission can also complete without ACK,
+allowing an idle activity frame to reach a logger in listen-only mode.
 
 The simulator receives requests on standard 11-bit ID **7DF** and sends
 responses on **7E8**. It also expects Flow Control on **7DF**, matching the
 current logger configuration. Physical request ID `7E0` is not selected
 in the current ISO-TP address configuration.
+
+## GPS over K-line
+
+Connect K6 (K-line) and GND between the boards. The K-line pull-up circuit
+must have its normal 12 V supply. The simulator drives Q3 through GPIO8
+using inverted UART1 TX at 9600 baud, 8N1. UART inversion is configured
+before routing TX to the pin. Initial GPIO direction setup leaves pin
+reservation to the UART driver.
+
+`main/gps_sim.c` runs a separate task on CPU0. Once
+`ecu_sim_time_ready()` reports a synchronized clock, it sends one GPRMC
+and one GPGGA sentence per second, with a common UTC timestamp, XOR
+checksums and CR/LF termination. Position is fixed at 50 degrees 05.0000
+minutes north, 14 degrees 25.0000 minutes east. Speed is zero, matching
+OBD PID 0D; GGA reports a valid fix, eight satellites and 250 m altitude.
+Coordinates can be changed through the `GPS_SIM_LATITUDE` and
+`GPS_SIM_LONGITUDE` definitions.
+
+After allowing the logger to receive data in normal operation, its TCP
+diagnostic command `g` should report `Chsum errors: 0`, `GGA fix quality: 1`
+and `HW clock synced: Yes` when RTC access succeeds. GPS reception pauses
+while diagnostics are open. DLFS GPS logging requires autonomous mode and
+at least one successfully logged OBD PID. The logger's existing GPS code
+updates its hardware RTC, leaving its running system clock unchanged.
 
 ## Supported autoscan PIDs
 
@@ -132,11 +168,10 @@ blinks for 500 ms on / 500 ms off using an independent ESP timer.
 
 Only `ecu_sim_task()` owns CAN on CPU1. There is no automatic retry after
 an ISO-TP error; the backend preserves pending TX storage according to its
-existing API. Automatic bus-off recovery is not implemented. The simulator
-does not generate unsolicited vehicle traffic; the logger's automatic
-CAN activity detection on IDs `2C0`-`2CF` cannot be triggered by an idle
-simulator. For bench tests, select the logger's explicit 11-bit 500 kbit/s
-CAN communication mode.
+existing API. Automatic bus-off recovery is not implemented. After each
+one-second OBD receive timeout, the simulator sends standard CAN ID `2C0`
+with eight zero bytes. This triggers the logger's CAN activity detection
+on IDs `2C0`-`2CF` and lets autonomous autoscan retry its pending PID.
 
 Change `ECU_SIM_RPM` in `main/ecu_sim_pid.h` to select a different engine
 speed (integer range 0 to 16383 RPM). Other fixed values and lengths are

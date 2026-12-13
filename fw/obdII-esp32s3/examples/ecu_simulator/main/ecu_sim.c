@@ -20,6 +20,8 @@
 #include "can_twai.h"
 #include "obd.h"
 #include "ecu_sim_pid.h"
+#include "ecu_sim_time.h"
+#include "gps_sim.h"
 
 /* CAN configuration: standard identifiers, normal mode, 500 kbit/s. */
 #define	ECU_SIM_BITRATE		500000
@@ -179,9 +181,24 @@ ecu_sim_task(void *arg)
 void
 app_main(void)
 {
+	esp_err_t err;
+
 	if (xTaskCreatePinnedToCore(ecu_sim_task, "ecu_sim", 4096, NULL, 5,
 	    NULL, 1) != pdPASS) {
 		ESP_LOGE("ecu_sim", "Cannot create ECU simulator task");
 		abort();
+	}
+
+	/* CAN starts immediately; network initialization runs on CPU0. */
+	err = ecu_sim_time_init();
+	if (err != ESP_OK) {
+		ESP_LOGE("ecu_sim", "Time task initialization failed: %s",
+		    esp_err_to_name(err));
+	}
+
+	err = gps_sim_init();
+	if (err != ESP_OK) {
+		ESP_LOGE("ecu_sim", "GPS task initialization failed: %s",
+		    esp_err_to_name(err));
 	}
 }
