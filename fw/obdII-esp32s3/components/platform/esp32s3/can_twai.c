@@ -17,6 +17,13 @@
 #define	CAN_TWAI_RX_QUEUE_SIZE	32
 #endif
 
+/*
+ * Permit transmission without ACK in dedicated test builds.
+ */
+#ifndef CAN_TWAI_SELF_TEST
+#define	CAN_TWAI_SELF_TEST	0
+#endif
+
 typedef struct {
 	can_frame_t frame;
 	uint32_t timestamp_us;
@@ -155,10 +162,11 @@ can_twai_create(int mode, uint32_t bitrate)
 		.intr_priority = 1,
 		.flags = {
 			/*
-			 * Receive our own frames without requiring
-			 * acknowledgment from another node.
+			 * Self-test allows transmission without ACK.
+			 * Loopback additionally enables self reception.
 			 */
-			.enable_self_test = mode == MODE_LOOPBACK,
+			.enable_self_test = CAN_TWAI_SELF_TEST ||
+			    mode == MODE_LOOPBACK,
 			.enable_loopback = mode == MODE_LOOPBACK,
 			.enable_listen_only = mode == MODE_LISTEN_ONLY ||
 			    mode == MODE_LISTEN_ALL_MESSAGES,

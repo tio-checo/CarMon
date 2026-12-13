@@ -26,6 +26,7 @@
 #define	ECU_SIM_FUNCTIONAL_SID	0x7df
 #define	ECU_SIM_REQUEST_SID	0x7e0
 #define	ECU_SIM_RESPONSE_SID	0x7e8
+#define	ECU_SIM_WAKE_SID	0x2c0
 
 /* Timeouts are in milliseconds, as required by the shared backend. */
 #define	ECU_SIM_RX_TIMEOUT	1000
@@ -108,6 +109,17 @@ ecu_sim_task(void *arg)
 		.callback = ecu_sim_heartbeat_cb,
 		.name = "ecu_heartbeat",
 	};
+
+	/* Raw CAN activity frame used to wake the passive logger. */
+	const can_frame_t wake_frame = {
+		.msgSID = {
+			.SID = ECU_SIM_WAKE_SID,
+		},
+		.msgEID = {
+			.DLC = 8,
+		},
+	};
+
 	/* Functional requests fit into one Classical CAN Single Frame. */
 	uint8_t request[7];
 	int request_ln, err;
@@ -136,8 +148,22 @@ ecu_sim_task(void *arg)
 		/* Wait for a complete OBD payload on the functional ID. */
 		err = can_isotp_recv(&ecu_sim_request_addr, request,
 		    sizeof (request), &request_ln, ECU_SIM_RX_TIMEOUT);
-		if (err == ETIMEDOUT)
+
+		/*
+		 * Timeout indicates that CarMon is not up yet or waiting
+		 * in listen-only mode for ECU. So send out wake-up CAN frame.
+		 */
+		if (err == ETIMEDOUT) {
+			err = can_twai_send(&wake_frame, ECU_SIM_TX_TIMEOUT);
+			if (err != 0) {
+				ESP_LOGW("ecu_sim", "Wake frame TX failed: %d",
+				    err);
+			} else {
+				ESP_LOGI("ecu_sim", "TX %03x: CAN activity",
+				    (unsigned int)ECU_SIM_WAKE_SID);
+			}
 			continue;
+		}
 
 		if (err != 0) {
 			ESP_LOGW("ecu_sim", "ISO-TP receive failed: %d", err);

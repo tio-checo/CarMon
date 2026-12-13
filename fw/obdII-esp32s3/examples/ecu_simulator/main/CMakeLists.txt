@@ -11,3 +11,6 @@ idf_component_register(
                       "${carmon_root}/components/carmon/include"
                       "${carmon_root}/components/communication/include"
     PRIV_REQUIRES esp_driver_gpio esp_driver_twai esp_timer freertos)
+
+# Allow the simulator to wake a logger that is listening without ACK.
+target_compile_definitions(${COMPONENT_LIB} PRIVATE CAN_TWAI_SELF_TEST=1)
