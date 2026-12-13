@@ -10,6 +10,7 @@
 #include "bt.h"
 #include "can_isotp.h"
 #include "can_hal.h"
+#include "can_twai.h"
 #include "carmon.h"
 #include "helpers.h"
 #include "mon.h"
@@ -66,6 +67,13 @@
 #define	OBD_AUTOSCAN_STACK_SIZE		4096
 #define	OBD_AUTOSCAN_PRIORITY		5
 #define	OBD_AUTOSCAN_SAMPLE_QUEUE_SIZE	16
+
+/*
+ * When CAN communication with ECU is lost, switch to listen-only mode
+ * and wait until CAN bus becomes active again. Wait for 0x2c0-0x2cf SIDs.
+ */
+#define	OBD_AUTOSCAN_WAKE_SID		0x2c0
+#define	OBD_AUTOSCAN_WAKE_MASK		0x7f0
 
 /* local types */
 /* autoscan states */
@@ -188,6 +196,17 @@ static struct obd_dtc_cache_t {
 
 /* local functions */
 
+/*
+ * Configure the OBD communication mode.
+ * CAN configuration completes before returning.
+ *
+ * Returns:
+ *   0       Communication mode selected successfully.
+ *   EINVAL  Invalid packet length or unsupported communication mode.
+ *   EIO     CAN configuration failed.
+ */
+static int obd_set_comm_mode(OBD_COMM_MODE mode);
+
 static int obd_autoscan_get_curr_pid(void);
 static void obd_autoscan_move_to_next_pid(void);
 
@@ -256,6 +275,13 @@ obd_autoscan_task(void *arg)
 {
 	esp_timer_handle_t timer;
 
+	/* Local states */
+	enum {
+		OBD_AUTOSCAN_CAN_NORMAL,	/* Reading PIDs from ECU */
+		OBD_AUTOSCAN_CAN_LISTEN,	/* Wait for CAN bus online */
+		OBD_AUTOSCAN_CAN_RESTORE	/* Restore ECU communication */
+	} can_state;
+
 	/* OBD response packet */
 	obd_autoscan_sample_t sample = { 0 };
 
@@ -271,17 +297,41 @@ obd_autoscan_task(void *arg)
 	ESP_ERROR_CHECK(esp_timer_start_periodic(timer,
 	    OBD_AUTOSCAN_PERIOD_US));
 
+	/*
+	 * Start in normal mode.
+	 * If ECU is not ready yet, we will switch to listen-only mode.
+	 */
+	can_state = OBD_AUTOSCAN_CAN_NORMAL;
+
 	for (;;) {
 		obd_autoscan_state_t state;
 		uint8_t pid;
 		int err;
 
-		/* Consume timer notifications in every operating mode. */
+		/*
+		 * Wake-up periodically.
+		 * Consume timer notifications in every operating mode.
+		 */
 		(void)ulTaskNotifyTake(pdFALSE, portMAX_DELAY);
 
 		state = obd_autoscan_state;
+
+		/* Leaving autoscan mode */
 		if (state == OBD_AUTOSCAN_STOPPING) {
-			/* Acknowledge the stop between CAN exchanges. */
+			if (can_state != OBD_AUTOSCAN_CAN_NORMAL) {
+				err = obd_set_comm_mode(
+				    OBD_COMM_MODE_CAN_SID_500);
+				if (err == 0) {
+					can_state = OBD_AUTOSCAN_CAN_NORMAL;
+				} else {
+					can_state = OBD_AUTOSCAN_CAN_RESTORE;
+					ESP_LOGW("obd",
+					    "Cannot restore CAN on stop: %d",
+					    err);
+				}
+			}
+
+			/* Hand back CAN after the reconfiguration attempt. */
 			obd_autoscan_state = OBD_AUTOSCAN_IDLE;
 			continue;
 		}
@@ -295,28 +345,109 @@ obd_autoscan_task(void *arg)
 			continue;
 		}
 
-		pid = obd_autoscan_get_curr_pid();
-		err = obd_autoscan_read_pid(pid, sample.data,
-		    sizeof (sample.data), &sample.len);
-		if (err == 0) {
+		/*
+		 * State machine handling lost CAN communication with ECU.
+		 * Communication with ECU is lost when the ignition
+		 * is switched off. In such case, we are still powered on
+		 * from OBD connector, but CAN bus is inactive.
+		 */
+		switch (can_state) {
+		/*
+		 * Waiting for CAN bus active.
+		 * Poll for a wake frame without blocking.
+		 */
+		case OBD_AUTOSCAN_CAN_LISTEN: {
+			can_frame_t frame;
+
+			err = can_twai_receive(&frame, 0);
+
+			/* CAN bus off, wait for next cycle. */
+			if (err == EAGAIN) {
+				continue;
+			}
+			if (err == 0 &&
+			    (frame.msgEID.IDE || frame.msgEID.RTR ||
+			    (frame.msgSID.SID & OBD_AUTOSCAN_WAKE_MASK) !=
+			    OBD_AUTOSCAN_WAKE_SID)) {
+				continue;
+			}
+
+			/* CAN bus active, restore communication with ECU */
+			can_state = OBD_AUTOSCAN_CAN_RESTORE;
+
+			break;
+		}
+
+		/* CAN  ready, cnfigure it for communication with ECU */
+		case OBD_AUTOSCAN_CAN_RESTORE:
+			err = obd_set_comm_mode(OBD_COMM_MODE_CAN_SID_500);
+			if (err == 0) {
+				can_state = OBD_AUTOSCAN_CAN_NORMAL;
+				ESP_LOGI("obd", "CAN is back");
+			}
+			break;
+
+		/* CAN is active, read PIDs from ECU */
+		case OBD_AUTOSCAN_CAN_NORMAL:
+			pid = obd_autoscan_get_curr_pid();
+			err = obd_autoscan_read_pid(pid, sample.data,
+			    sizeof (sample.data), &sample.len);
+
+			/* If ECU did not respond, assume CAN is down */
+			if (err == ETIMEDOUT || err == EIO || err == ENODEV ||
+			    err == EBUSY) {
+				ESP_LOGD("obd", "Autoscan PID %02X failed: %d",
+				    (unsigned int)pid, err);
+
+				/*
+				 * Keep the current PID. If listen-only setup
+				 * fails, restore normal CAN before retrying.
+				 */
+				can_state = OBD_AUTOSCAN_CAN_RESTORE;
+				err = can_configure(MODE_LISTEN_ONLY,
+				    SPEED_500k, 0x01, OBD_AUTOSCAN_WAKE_SID,
+				    OBD_AUTOSCAN_WAKE_MASK);
+
+				if (err == 0) {
+					can_state = OBD_AUTOSCAN_CAN_LISTEN;
+					ESP_LOGI("obd", "CAN is down, "
+					    "switched to listen-only mode");
+				} else {
+					ESP_LOGI("obd", "CAN is down, failed "
+					    "to switch to listen-only mode");
+				}
+
+				break;
+			}
+
+			/* Move to the next PID */
+			obd_autoscan_move_to_next_pid();
+
+			/*
+			 * ECU responded, but either PID is unknown or response
+			 * malformed. In such case, do not save the PID.
+			 */
+			if (err != 0) {
+				ESP_LOGD("obd", "Autoscan PID %02X failed: %d",
+				    (unsigned int)pid, err);
+
+				break;
+			}
+
+			/* Valid PID received from ECU, process it */
 			/* Timestamp the complete response before queuing it. */
-			err = get_curr_hrtime(&sample.received_at);
-		}
-		obd_autoscan_move_to_next_pid();
+			(void)get_curr_hrtime(&sample.received_at);
 
-		if (err != 0) {
-			ESP_LOGD("obd", "Autoscan PID %02X failed: %d",
-			    (unsigned int)pid, err);
-			continue;
-		}
+			/* Keep sampling even when port_task() falls behind. */
+			if (xQueueSend(obd_autoscan_sample_queue, &sample,
+			    0) != pdPASS) {
+				ESP_LOGD("obd", "Autoscan queue full, "
+				    "dropped PID %02X", (unsigned int)pid);
+			}
 
-		/* Keep sampling even when port_task() falls behind. */
-		if (xQueueSend(obd_autoscan_sample_queue, &sample, 0) !=
-		    pdPASS) {
-			ESP_LOGD("obd", "Autoscan queue full, dropped PID %02X",
-			    (unsigned int)pid);
-		}
-	}
+			break;
+		} /* switch*/
+	} /* for (;;) */
 }
 
 /*
