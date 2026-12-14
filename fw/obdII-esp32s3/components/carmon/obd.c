@@ -345,6 +345,11 @@ obd_autoscan_task(void *arg)
 			continue;
 		}
 
+		/* Reapply while waiting if an older queued EGT changed LED. */
+		if (can_state != OBD_AUTOSCAN_CAN_NORMAL) {
+			rtl_hb_mode(HB_MODE_FIFTY_FIFTY, 500, 0);
+		}
+
 		/*
 		 * State machine handling lost CAN communication with ECU.
 		 * Communication with ECU is lost when the ignition
@@ -396,6 +401,8 @@ obd_autoscan_task(void *arg)
 			/* If ECU did not respond, assume CAN is down */
 			if (err == ETIMEDOUT || err == EIO || err == ENODEV ||
 			    err == EBUSY) {
+				/* Indicate waiting for ECU as after startup. */
+				rtl_hb_mode(HB_MODE_FIFTY_FIFTY, 500, 0);
 				ESP_LOGD("obd", "Autoscan PID %02X failed: %d",
 				    (unsigned int)pid, err);
 

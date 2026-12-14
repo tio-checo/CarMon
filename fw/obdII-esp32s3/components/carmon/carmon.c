@@ -415,15 +415,12 @@ cm_alarm_process(unsigned char *d, int ln)
 		switch (warn_phase) {
 		/* Initialization phase. */
 		case 0:
-			rtl_hb_mode(HB_MODE_OFF, 0, 0);
 			warn_phase = 1;
 			break;
 
 		/* Warning off. */
 		case 1:
 			if (cm_stv.egt12 > 400) {
-				rtl_hb_mode(HB_MODE_TICKS, 500, 1);
-
 				warn_phase = 2;
 			}
 			break;
@@ -431,14 +428,10 @@ cm_alarm_process(unsigned char *d, int ln)
 		/* Warning phase 1 - LED slowly blinking. */
 		case 2:
 			if (cm_stv.egt12 < 380) {
-				rtl_hb_mode(HB_MODE_OFF, 0, 0);
-
 				warn_phase = 1;
 			}
 
 			if (cm_stv.egt12 > 500) {
-				rtl_hb_mode(HB_MODE_TICKS, 125, 1);
-
 				warn_phase = 3;
 			}
 			break;
@@ -446,14 +439,10 @@ cm_alarm_process(unsigned char *d, int ln)
 		/* Warning phase 2 - LED blinking quickly. */
 		case 3:
 			if (cm_stv.egt12 < 480) {
-				rtl_hb_mode(HB_MODE_TICKS, 500, 1);
-
 				warn_phase = 2;
 			}
 
 			if (cm_stv.egt12 > 550) {
-				rtl_hb_mode(HB_MODE_ON, 0, 0);
-
 				warn_phase = 4;
 			}
 			break;
@@ -461,8 +450,6 @@ cm_alarm_process(unsigned char *d, int ln)
 		/* Warning phase 3 - LED permanently ON. */
 		case 4:
 			if (cm_stv.egt12 < 530) {
-				rtl_hb_mode(HB_MODE_TICKS, 125, 1);
-
 				warn_phase = 3;
 			}
 			break;
@@ -472,6 +459,22 @@ cm_alarm_process(unsigned char *d, int ln)
 			warn_phase = 0;
 			break;
 		} /* switch */
+
+		/* Restore the alarm indication after an ECU outage. */
+		switch (warn_phase) {
+		case 1:
+			rtl_hb_mode(HB_MODE_OFF, 0, 0);
+			break;
+		case 2:
+			rtl_hb_mode(HB_MODE_TICKS, 500, 1);
+			break;
+		case 3:
+			rtl_hb_mode(HB_MODE_TICKS, 125, 1);
+			break;
+		case 4:
+			rtl_hb_mode(HB_MODE_ON, 0, 0);
+			break;
+		}
 
 		break;
 
