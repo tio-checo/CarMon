@@ -228,11 +228,15 @@ obd_autoscan_read_pid(uint8_t pid, uint8_t *response, int capacity, int *len)
 
 	err = can_isotp_send(&addr, request, sizeof (request), 100);
 	if (err != 0) {
+		ESP_LOGW("obd", "PID %02X TX failed: %d",
+		    (unsigned int)pid, err);
 		return (err);
 	}
 
 	err = can_isotp_recv(&addr, response, capacity, len, 200);
 	if (err != 0) {
+		ESP_LOGW("obd", "PID %02X RX failed: %d",
+		    (unsigned int)pid, err);
 		return (err);
 	}
 

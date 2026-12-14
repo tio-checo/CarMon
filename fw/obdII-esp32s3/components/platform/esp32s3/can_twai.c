@@ -4,6 +4,7 @@
 #include "driver/gpio.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "esp_timer.h"
 #include "esp_log.h"
 #include "esp_rom_sys.h"
@@ -43,6 +44,10 @@ enum {
 static atomic_int can_twai_tx_state;
 static twai_frame_t can_twai_tx_frame;
 static uint8_t can_twai_tx_data[8];
+
+/* Completion semaphore persists across CAN node reconfiguration. */
+static StaticSemaphore_t can_twai_tx_done_control;
+static SemaphoreHandle_t can_twai_tx_done;
 
 /*
  * Queue storage stays allocated for the lifetime of the application.
@@ -121,13 +126,16 @@ can_twai_on_rx_done(twai_node_handle_t node,
 }
 
 /*
- * Publish the transmission result to the CAN/OBD task.
- * The frame storage remains reserved until the task consumes the result.
+ * Publish the transmission result before waking the CAN/OBD task.
+ * Called from the TWAI ISR on CPU1, where the CAN owner also runs.
+ * TX storage stays reserved until the task consumes the result.
  */
 static bool
 can_twai_on_tx_done(twai_node_handle_t node,
     const twai_tx_done_event_data_t *event, void *arg)
 {
+	BaseType_t task_woken = pdFALSE;
+
 	(void)node;
 	(void)arg;
 
@@ -136,7 +144,9 @@ can_twai_on_tx_done(twai_node_handle_t node,
 	    CAN_TWAI_TX_DONE : CAN_TWAI_TX_FAILED,
 	    memory_order_release);
 
-	return (false);
+	(void)xSemaphoreGiveFromISR(can_twai_tx_done, &task_woken);
+
+	return (task_woken == pdTRUE);
 }
 
 /*
@@ -179,6 +189,16 @@ can_twai_create(int mode, uint32_t bitrate)
 
 	if (can_twai_node != NULL) {
 		return (EBUSY);
+	}
+
+	/* Create semaphore indicating that CAN transmission finished */
+	if (can_twai_tx_done == NULL) {
+		can_twai_tx_done = xSemaphoreCreateBinaryStatic(
+		    &can_twai_tx_done_control);
+
+		if (can_twai_tx_done == NULL) {
+			return (ENOMEM);
+		}
 	}
 
 	if (can_twai_rx_queue == NULL) {
@@ -619,57 +639,47 @@ can_twai_get_status(can_twai_status_t *status)
 int
 can_twai_send(const can_frame_t *frame, int timeout_ms)
 {
-	esp_err_t err;
+	TickType_t ticks;
 	int result;
 
 	if (timeout_ms <= 0) {
 		return (EINVAL);
 	}
 
-	if (can_twai_node == NULL) {
+	if (can_twai_node == NULL || can_twai_tx_done == NULL) {
 		return (ENODEV);
 	}
 
 	/*
-	 * A previous call may have timed out. Do not reuse its frame
-	 * storage until the driver has finished the transmission.
-	 */
-	err = twai_node_transmit_wait_all_done(can_twai_node, 0);
-	if (err == ESP_ERR_TIMEOUT) {
-		return (EBUSY);
-	}
-	if (err != ESP_OK) {
-		return (EIO);
-	}
-
-	/*
-	 * Release storage belonging to a completed previous request.
-	 * Its late result is discarded; this call sends a new frame.
+	 * A previous timeout leaves its frame reserved until completion.
+	 * Consume a late result before accepting a new transmission.
 	 */
 	result = can_twai_tx_result();
+	if (result == EAGAIN) {
+		return (EBUSY);
+	}
 	if (result != ENOENT && result != 0 && result != EIO) {
 		return (EIO);
 	}
+
+	/* Discard a completion left by a previous timed-out request. */
+	(void)xSemaphoreTake(can_twai_tx_done, 0);
 
 	result = can_twai_transmit(frame);
 	if (result != 0) {
 		return (result);
 	}
 
-	/* Wait for completion without cancelling on timeout. */
-	err = twai_node_transmit_wait_all_done(can_twai_node,
-	    timeout_ms);
-	if (err == ESP_ERR_TIMEOUT) {
+	/* Round positive millisecond waits up to whole FreeRTOS ticks. */
+	ticks = (TickType_t)(((uint64_t)timeout_ms *
+	    configTICK_RATE_HZ + 999) / 1000);
+
+	/* The callback may have given the semaphore before we get here. */
+	if (xSemaphoreTake(can_twai_tx_done, ticks) != pdTRUE) {
 		return (ETIMEDOUT);
 	}
-	if (err != ESP_OK) {
-		return (EIO);
-	}
 
-	/*
-	 * An idle transmitter does not necessarily mean success.
-	 * Read the result published by the completion callback.
-	 */
+	/* Completion wakes us on both successful and failed transmission. */
 	result = can_twai_tx_result();
 	if (result == 0 || result == EIO) {
 		return (result);
