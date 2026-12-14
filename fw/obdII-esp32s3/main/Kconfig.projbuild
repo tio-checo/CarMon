@@ -33,6 +33,10 @@ menu "CarMon network"
         string "CSV upload URL (https://.../upload.php)"
         default ""
 
+    config CARMON_UPLOAD_PROGRESS_URL
+        string "Upload progress URL (https://.../progress.php)"
+        default ""
+
     config CARMON_UPLOAD_TOKEN
         string "CSV upload bearer token"
         default ""

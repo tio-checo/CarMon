@@ -1,10 +1,13 @@
 #ifndef __LOG_UPLOAD_H
 #define __LOG_UPLOAD_H
 
+#include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
+
 #include "esp_err.h"
 
-#define	LOG_UPLOAD_RECORD_MAX	150
+#define	LOG_UPLOAD_BATCH_SIZE	32768
 
 /*
  * Initialize before any producer starts, from port_task() network startup.
@@ -14,13 +17,56 @@
  */
 extern esp_err_t log_upload_init(void);
 
-/*
- * Copy one complete CSV record, including its final newline, without waiting.
- * Call from task context after log_upload_init(); no terminating NUL is needed.
- * Returns ESP_OK if queued, ESP_ERR_TIMEOUT if full,
- * ESP_ERR_INVALID_ARG for invalid data or length, or ESP_ERR_INVALID_STATE
- * if uploading is disabled or initialization has not succeeded.
- */
-extern esp_err_t log_upload_enqueue(const char *, size_t);
+/* One server-confirmed cursor; owned by the HTTPS task. */
+typedef struct {
+	bool have_inode;
+	uint32_t inode;
+	uint64_t offset;
+	uint32_t next_batch;	/* Zero means batch numbers are exhausted. */
+} log_upload_progress_t;
 
+/* PSRAM SD reply; error uses errno codes, len may be zero at log end. */
+typedef struct {
+	uint32_t inode;
+	uint32_t number;
+	uint64_t ctime;
+	uint64_t offset;
+	int error;
+	size_t len;
+	char data[LOG_UPLOAD_BATCH_SIZE];
+} log_upload_batch_t;
+
+/*
+ * Fetch the confirmed position from progress.php.
+ * Call from HTTPS task context; the operation may block.
+ * The output remains unchanged on failure.
+ *
+ * Returns:
+ *   ESP_OK                    Position successfully received.
+ *   ESP_ERR_INVALID_ARG       NULL output or invalid progress URL.
+ *   ESP_ERR_INVALID_STATE     Upload disabled or WiFi disconnected.
+ *   ESP_ERR_NO_MEM            HTTP client/header allocation failed.
+ *   ESP_ERR_INVALID_RESPONSE  Unexpected HTTP status or invalid,
+ *                             incomplete or oversized response.
+ *   ESP_FAIL                  Reading headers or response failed.
+ * Other HTTP/TLS errors are propagated.
+ */
+extern esp_err_t log_upload_get_progress(log_upload_progress_t *);
+
+/* Take a read request and copy its cursor without waiting. */
+extern bool log_upload_take_progress(log_upload_progress_t *);
+
+/*
+ * Signal that the shared buffer is ready, including empty/error replies.
+ * Keep it unchanged until the next progress request is consumed.
+ * Returns FALSE if invalid or the ready semaphore is already set.
+ */
+extern bool log_upload_publish_batch(const log_upload_batch_t *);
+
+/* Return the PSRAM buffer to the DLFS reader, or NULL if not initialized. */
+extern log_upload_batch_t *log_upload_get_batch_buffer(void);
+
+/* Read up to twenty upload sectors from port_task(), outside diagnostics. */
+extern void log_upload_svc(void);
 #endif /* __LOG_UPLOAD_H */
+

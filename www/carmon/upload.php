@@ -34,6 +34,71 @@ function upload_check_csv(string $body): bool
 	return true;
 }
 
+/* Caller holds the device lock; ctime is only used for a new session name. */
+function upload_dlfs_session(string $device_dir, int $inode, int $ctime): string
+{
+	$last = 0;
+	$session = null;
+	foreach (new DirectoryIterator($device_dir) as $entry) {
+		$name = $entry->getFilename();
+		if ($entry->isLink() || !$entry->isDir() ||
+		    preg_match('/\Aobd-([0-9]{3})-[0-9]{14}\z/',
+		    $name, $match) !== 1 || $match[1] === '000') {
+			continue;
+		}
+		$last = max($last, (int)$match[1]);
+
+		$file = $entry->getPathname() . '/.dlfs.json';
+		if (!is_file($file)) {
+			continue;
+		}
+		$text = @file_get_contents($file);
+		if ($text === false) {
+			throw new RuntimeException('Cannot read DLFS metadata');
+		}
+		$metadata = json_decode($text, true, 512, JSON_THROW_ON_ERROR);
+		if (!is_array($metadata) || !isset($metadata['inode']) ||
+		    !is_int($metadata['inode']) || $metadata['inode'] < 0) {
+			throw new RuntimeException('Invalid DLFS metadata');
+		}
+		if ($metadata['inode'] === $inode) {
+			if ($session !== null) {
+				throw new DomainException('Multiple sessions for one inode');
+			}
+			$session = $name;
+		}
+	}
+	if ($session !== null) {
+		return $session;
+	}
+	if ($last === 999) {
+		throw new DomainException('Session sequence exhausted (999)');
+	}
+
+	$sequence = $last + 1;
+	$session = sprintf('obd-%03d-%s', $sequence, gmdate('YmdHis', $ctime));
+	$metadata = json_encode(['sequence' => $sequence, 'inode' => $inode,
+	    'ctime' => $ctime], JSON_THROW_ON_ERROR) . "\n";
+
+	/* Publish the new directory together with its complete metadata. */
+	$temp = $device_dir . '/.upload-' . bin2hex(random_bytes(16)) . '.tmp';
+	if (!@mkdir($temp, 0700)) {
+		throw new RuntimeException('Cannot create temporary session');
+	}
+	try {
+		if (@file_put_contents($temp . '/.dlfs.json', $metadata) !==
+		    strlen($metadata) || !@rename($temp, $device_dir . '/' . $session)) {
+			throw new RuntimeException('Cannot save DLFS session');
+		}
+	} finally {
+		if (is_dir($temp)) {
+			@unlink($temp . '/.dlfs.json');
+			@rmdir($temp);
+		}
+	}
+	return $session;
+}
+
 ini_set('display_errors', '0');
 umask(0077);
 
@@ -57,17 +122,23 @@ if ($type !== 'text/csv') {
 }
 
 $device = $_SERVER['HTTP_X_DEVICE_ID'] ?? '';
-$session = $_SERVER['HTTP_X_SESSION_ID'] ?? '';
 $batch = $_SERVER['HTTP_X_BATCH_ID'] ?? '';
-
-/* Identifiers are also directory names; reject paths and separators. */
-foreach ([$device, $session] as $id) {
-	if (preg_match('/\A[A-Za-z0-9][A-Za-z0-9_-]{0,63}\z/', $id) !== 1) {
-		upload_reply(400, ['error' => 'Invalid device or session ID']);
-	}
+if (preg_match('/\A[A-Za-z0-9][A-Za-z0-9_-]{0,63}\z/', $device) !== 1) {
+	upload_reply(400, ['error' => 'Invalid device ID']);
 }
 if (preg_match('/\A[0-9]{8}\z/', $batch) !== 1 || $batch === '00000000') {
 	upload_reply(400, ['error' => 'Batch ID must be 00000001..99999999']);
+}
+
+/* DLFS inode identifies the log; ctime is only used when creating its name. */
+$options = ['options' => ['min_range' => 0]];
+$inode = filter_var($_SERVER['HTTP_X_DLFS_INODE'] ?? null,
+    FILTER_VALIDATE_INT, $options);
+$options['options']['max_range'] = 253402300799;
+$ctime = filter_var($_SERVER['HTTP_X_DLFS_CTIME'] ?? null,
+    FILTER_VALIDATE_INT, $options);
+if ($inode === false || $ctime === false) {
+	upload_reply(400, ['error' => 'Invalid or missing DLFS metadata']);
 }
 
 /* Read at most one byte beyond the limit, including chunked requests. */
@@ -91,16 +162,20 @@ try {
 		throw new RuntimeException('Data directory is missing');
 	}
 
-	$dir = UPLOAD_DATA_DIR . '/' . $device . '/' . $session;
-	if (!is_dir($dir) && !@mkdir($dir, 0700, true) && !is_dir($dir)) {
-		throw new RuntimeException('Cannot create session directory');
+	$device_dir = UPLOAD_DATA_DIR . '/' . $device;
+	if (!is_dir($device_dir) && !@mkdir($device_dir, 0700) &&
+	    !is_dir($device_dir)) {
+		throw new RuntimeException('Cannot create device directory');
 	}
 
-	/* Serialize the duplicate check and publication within this session. */
-	$lock = @fopen($dir . '/.lock', 'c');
+	/* Serialize session allocation and batch publication for this device. */
+	$lock = @fopen($device_dir . '/.lock', 'c');
 	if ($lock === false || !flock($lock, LOCK_EX)) {
-		throw new RuntimeException('Cannot lock session');
+		throw new RuntimeException('Cannot lock device');
 	}
+
+	$session = upload_dlfs_session($device_dir, $inode, $ctime);
+	$dir = $device_dir . '/' . $session;
 
 	$file = $dir . '/' . $batch . '.csv';
 	if (is_file($file)) {
@@ -127,6 +202,10 @@ try {
 		$result = ['status' => 'stored', 'batch' => $batch,
 		    'bytes' => strlen($body)];
 	}
+	$result['session'] = $session;
+} catch (DomainException $error) {
+	$status = 409;
+	$result = ['error' => $error->getMessage()];
 } catch (Throwable $error) {
 	error_log('CarMon upload: ' . $error->getMessage());
 	$status = 500;

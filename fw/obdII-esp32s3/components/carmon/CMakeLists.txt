@@ -14,6 +14,7 @@ idf_component_register(
          "../platform/esp32s3/can_twai.c"
          "../platform/esp32s3/gps_uart.c"
          "../communication/log_upload.c"
+         "../communication/log_upload_dlfs.c"
     INCLUDE_DIRS "include" "../communication/include" "../devices/include"
                  "../storage/include" "../rtl/include" "../platform/include"
     PRIV_REQUIRES esp_driver_gpio esp_driver_gptimer esp_driver_i2c esp_timer freertos

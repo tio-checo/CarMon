@@ -25,7 +25,6 @@
 #include "ee24.h"
 #include "gps.h"
 #include "lcd_term.h"
-#include "log_upload.h"
 #include "master_comm.h"
 #include "obd.h"
 #include "pic_core.h"
@@ -1002,16 +1001,13 @@ cm_conf(char *data, int ln)
 }
 
 /*
- * Save CSV record to the SD card and remote server.
- *
- * Mirror the original CSV bytes without waiting for the network.
- * Preserve the DLFS return value; a full upload queue affects only its copy.
+ * Save the original CSV bytes to the SD card.
+ * HTTPS upload reads committed data independently through the DLFS reader.
  * Called only from port_task(), like the original logging functions.
  */
 static ssize_t
 cm_log_write(const char *data, size_t len)
 {
-	(void)log_upload_enqueue(data, len);
 	return (dlfs_write(0, data, len));
 }
 

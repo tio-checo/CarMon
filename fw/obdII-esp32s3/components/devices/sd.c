@@ -65,6 +65,9 @@ carmon_media_init(void)
 
 	host.flags &= ~(SDMMC_HOST_FLAG_8BIT | SDMMC_HOST_FLAG_DDR);
 	host.max_freq_khz = SDMMC_FREQ_DEFAULT;
+	/* Permit a single multi-block transfer to a PSRAM destination. */
+	host.unaligned_multi_block_rw_max_chunk_size =
+	    CARMON_MEDIA_READ_MAX_SECTORS;
 /*	host.max_freq_khz = SDMMC_FREQ_PROBING; */
 
 	/* Same wiring as hardware_test; external pull-ups are fitted. */
@@ -170,6 +173,33 @@ carmon_media_read_sector(uint64_t sector, uint8_t *data)
 	}
 
 	memcpy(data, sd_buffer, SD_SECTOR_SIZE);
+	return (true);
+}
+
+/*
+ * Read consecutive sectors, including to a PSRAM destination.
+ * ESP-IDF supplies a temporary DMA buffer when the host needs one.
+ * The destination may contain partial data on failure; discard it then.
+ */
+bool
+carmon_media_read_sectors(uint64_t sector, uint8_t *data, size_t count)
+{
+	esp_err_t err;
+	uint64_t capacity = sd_card.csd.capacity;
+
+	if (!sd_ready || data == NULL || count == 0 ||
+	    count > SIZE_MAX / SD_SECTOR_SIZE || sector > SIZE_MAX ||
+	    sector >= capacity || count > capacity - sector)
+		return (false);
+
+	err = sdmmc_read_sectors(&sd_card, data, (size_t)sector, count);
+	if (err != ESP_OK) {
+		sd_ready = false;
+		ESP_LOGE("sd", "Read %u sectors at %" PRIu64 " failed: %s",
+		    (unsigned int)count, sector, esp_err_to_name(err));
+		return (false);
+	}
+
 	return (true);
 }
 

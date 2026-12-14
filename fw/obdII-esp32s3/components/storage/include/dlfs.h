@@ -141,6 +141,12 @@ extern int dlfs_format(void);
 /* Opens file. */
 extern int dlfs_open(const char *, int);
 
+/* Reads sector from physical media */
+extern int dlfs_read_sector(unsigned long long, dlfs_file_t *);
+
+/* Read consecutive raw sectors; discard destination contents on failure. */
+extern int dlfs_read_sectors(unsigned long long, void *, size_t);
+
 /* Writes data to the file. */
 extern ssize_t dlfs_write(int, const void *, size_t);
 

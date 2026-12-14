@@ -252,65 +252,6 @@ dlfs_write_sector(unsigned long long secaddr, void *buff, BOOL calc_crc)
 }
 
 /*
- * Reads sector from media.
- *
- * Returns: 0      - success
- *          ENODEV - media not available
- *          EIO    - read operation failed
- */
-static int
-dlfs_read_sector(unsigned long long secaddr, dlfs_file_t *df)
-{
-	struct timeval ct, dt;
-
-	/* Media not available, do not proceed. */
-	if (!dlfs_media_ready) {
-		return ENODEV;
-	}
-
-	/* Sector already cached in buffer, no need to read it again. */
-	if (df->sec == secaddr) {
-		return 0;
-	}
-
-	/* Capture current time for purposes of measuring statistics. */
-	get_curr_hrtime(&ct);
-
-	if (!carmon_media_read_sector(secaddr, (BYTE *)(df->sbufp->buf))) {
-		/* Operation failed, mark backend storage as not available. */
-		dlfs_media_mounted = FALSE;
-		dlfs_media_ready = FALSE;
-
-		/* Update statistics */
-		dlfs_kstat.rsen++;
-
-		return EIO;
-	}
-
-	/* Sector successfully read to buffer, update its descriptor. */
-	df->sec = secaddr;
-	df->pos = 0;
-
-	/* Update statistics */
-	dlfs_kstat.srn++;
-
-	/* Calculate time difference. */
-	get_diff_hrtime(&ct, &dt);
-
-	/* Update min time if appropriate */
-	if (cmp_hrtime(&dt, &dlfs_kstat.srt_min) == -1) {
-		dlfs_kstat.srt_min = dt;
-	}
-
-	/* Update max time if appropriate */
-	if (cmp_hrtime(&dt, &dlfs_kstat.srt_max) == 1) {
-		dlfs_kstat.srt_max = dt;
-	}
-
-	return 0;
-}
-
-/*
  * Cleans up data block data buffer.
  */
 static void
@@ -648,6 +589,110 @@ dlfs_open(const char *path, int oflag)
 	 * Update inode time.
 	 */
 	return dlfs_flush(inode_sec, TRUE, TRUE);
+}
+
+/*
+ * Reads sector from media.
+ *
+ * Returns: 0      - success
+ *          ENODEV - media not available
+ *          EIO    - read operation failed
+ */
+int
+dlfs_read_sector(unsigned long long secaddr, dlfs_file_t *df)
+{
+	struct timeval ct, dt;
+
+	/* Media not available, do not proceed. */
+	if (!dlfs_media_ready) {
+		return ENODEV;
+	}
+
+	/* Sector already cached in buffer, no need to read it again. */
+	if (df->sec == secaddr) {
+		return 0;
+	}
+
+	/* Capture current time for purposes of measuring statistics. */
+	get_curr_hrtime(&ct);
+
+	if (!carmon_media_read_sector(secaddr, (BYTE *)(df->sbufp->buf))) {
+		/* Operation failed, mark backend storage as not available. */
+		dlfs_media_mounted = FALSE;
+		dlfs_media_ready = FALSE;
+
+		/* Update statistics */
+		dlfs_kstat.rsen++;
+
+		return EIO;
+	}
+
+	/* Sector successfully read to buffer, update its descriptor. */
+	df->sec = secaddr;
+	df->pos = 0;
+
+	/* Update statistics */
+	dlfs_kstat.srn++;
+
+	/* Calculate time difference. */
+	get_diff_hrtime(&ct, &dt);
+
+	/* Update min time if appropriate */
+	if (cmp_hrtime(&dt, &dlfs_kstat.srt_min) == -1) {
+		dlfs_kstat.srt_min = dt;
+	}
+
+	/* Update max time if appropriate */
+	if (cmp_hrtime(&dt, &dlfs_kstat.srt_max) == 1) {
+		dlfs_kstat.srt_max = dt;
+	}
+
+	return 0;
+}
+
+/*
+ * Read consecutive raw sectors without using a file-descriptor cache.
+ * Calls are serialized in port_task(); the destination may be in PSRAM.
+ * Count sectors read and measure the complete multi-block transaction.
+ *
+ * Returns: 0 - success, ENODEV - media unavailable,
+ *          EINVAL - invalid buffer/count/range, EIO - read failed.
+ * The destination must be discarded on failure.
+ */
+int
+dlfs_read_sectors(unsigned long long secaddr, void *data, size_t count)
+{
+	struct timeval ct, dt;
+	uint64_t capacity;
+
+	if (!dlfs_media_ready) {
+		return (ENODEV);
+	}
+	capacity = carmon_media_capacity();
+	if (data == NULL || count == 0 ||
+	    count > SIZE_MAX / DLFS_SECTOR_SIZE ||
+	    secaddr >= capacity || count > capacity - secaddr) {
+		return (EINVAL);
+	}
+
+	get_curr_hrtime(&ct);
+	if (!carmon_media_read_sectors(secaddr, data, count)) {
+		dlfs_media_mounted = FALSE;
+		dlfs_media_ready = FALSE;
+		dlfs_kstat.rsen++;
+		return (EIO);
+	}
+
+	dlfs_kstat.srn += count;
+	get_diff_hrtime(&ct, &dt);
+	if (cmp_hrtime(&dt, &dlfs_kstat.srt_min) == -1) {
+		dlfs_kstat.srt_min = dt;
+	}
+	if (cmp_hrtime(&dt, &dlfs_kstat.srt_max) == 1) {
+		dlfs_kstat.srt_max = dt;
+	}
+
+	return (0);
 }
 
 /*

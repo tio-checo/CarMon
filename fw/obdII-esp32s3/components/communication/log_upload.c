@@ -1,6 +1,6 @@
 /*
- * Copy CSV records through a bounded queue and upload complete batches.
- * All HTTPS operations run in this module's task, independently of DLFS.
+ * Transfer a PSRAM DLFS batch between the DLFS reader and HTTPS.
+ * Only port_task() accesses DLFS; this task retains each batch until success.
  */
 
 #include "log_upload.h"
@@ -10,6 +10,7 @@
 
 #include <ctype.h>
 #include <inttypes.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -18,10 +19,13 @@
 
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
-#include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
+
+#include "cJSON.h"
 
 #include "wifi.h"
 
@@ -29,103 +33,26 @@
 #define	LOG_UPLOAD_PRIORITY	3
 #define	LOG_UPLOAD_RETRY_MS	5000
 #define	LOG_UPLOAD_TIME_MIN	1704067200LL	/* 2024-01-01 UTC */
-#define	LOG_UPLOAD_QUEUE_SIZE	128
-#define	LOG_UPLOAD_BATCH_SIZE	4096
-#define	LOG_UPLOAD_BATCH_MS	1000
-#define	LOG_UPLOAD_BATCH_MAX	99999999U
-
-/* Queue items own their bytes; the producer can reuse its buffer at once. */
-typedef struct {
-	uint16_t len;
-	char data[LOG_UPLOAD_RECORD_MAX];
-} log_upload_record_t;
-
 static const char *log_upload_tag = "log_upload";
 static bool log_upload_started;
-static QueueHandle_t log_upload_queue;
-static StaticQueue_t log_upload_queue_control;
-static uint8_t log_upload_queue_storage[
-    LOG_UPLOAD_QUEUE_SIZE * sizeof (log_upload_record_t)];
+/* The read-request semaphore protects handoff of the server cursor. */
+static log_upload_progress_t log_upload_requested_progress;
+static SemaphoreHandle_t log_upload_read_request;
+static StaticSemaphore_t log_upload_read_control;
 
-/* Owned only by the upload task; keep this buffer off the TLS task stack. */
-static char log_upload_batch[LOG_UPLOAD_BATCH_SIZE];
+/* The reader hands the PSRAM buffer to HTTPS through batch-ready. */
+static log_upload_batch_t *log_upload_batch_buffer;
+static SemaphoreHandle_t log_upload_batch_ready;
+static StaticSemaphore_t log_upload_batch_control;
 
-_Static_assert(LOG_UPLOAD_RECORD_MAX <= LOG_UPLOAD_BATCH_SIZE,
-    "An upload record must fit into one batch");
+/* local functions */
 
-/*
- * Create obd-YYYYMMDDHHMMSS from system UTC.
- * The caller must provide at least 19 bytes, including the final NUL.
- */
-static void
-log_upload_new_session(char *session)
-{
-	struct tm utc;
-	time_t now;
-
-	for (;;) {
-		now = time(NULL);
-		if (now >= LOG_UPLOAD_TIME_MIN &&
-		    gmtime_r(&now, &utc) != NULL &&
-		    strftime(session, 19, "obd-%Y%m%d%H%M%S", &utc) == 18) {
-			break;
-		}
-		ESP_LOGW(log_upload_tag, "Waiting for valid session UTC");
-		vTaskDelay(pdMS_TO_TICKS(1000));
-	}
-	ESP_LOGI(log_upload_tag, "Session=%s", session);
-}
-
-/*
- * Wait for the first record, then collect for at most one second.
- * Leave a record queued if it cannot fit; never split a CSV line.
- * This function is the queue's only consumer.
- */
-static size_t
-log_upload_collect(void)
-{
-	log_upload_record_t record;
-	TickType_t started, elapsed, remaining;
-	size_t len;
-
-	if (xQueueReceive(log_upload_queue, &record, portMAX_DELAY) != pdTRUE) {
-		return (0);
-	}
-	memcpy(log_upload_batch, record.data, record.len);
-	len = record.len;
-	started = xTaskGetTickCount();
-
-	while (len < sizeof (log_upload_batch)) {
-		elapsed = (TickType_t)(xTaskGetTickCount() - started);
-		if (elapsed >= pdMS_TO_TICKS(LOG_UPLOAD_BATCH_MS)) {
-			break;
-		}
-		remaining = pdMS_TO_TICKS(LOG_UPLOAD_BATCH_MS) - elapsed;
-		if (xQueuePeek(log_upload_queue, &record, remaining) !=
-		    pdTRUE) {
-			break;
-		}
-		if (record.len > sizeof (log_upload_batch) - len) {
-			break;
-		}
-
-		/* This task is the only consumer of the peeked record. */
-		(void)xQueueReceive(log_upload_queue, &record, 0);
-		memcpy(log_upload_batch + len, record.data, record.len);
-		len += record.len;
-	}
-	return (len);
-}
-
-/*
- * Send a batch without taking ownership of its buffer.
- * The caller keeps its session, number and bytes unchanged until success.
- */
+/* Send one immutable pending batch; the caller retains it until success. */
 static esp_err_t
-log_upload_send(esp_http_client_handle_t client, const char *session,
-    uint32_t number, const char *data, size_t len)
+log_upload_send(esp_http_client_handle_t client,
+    const log_upload_batch_t *batch)
 {
-	char batch[9];
+	char inode[11], ctime[21], number[9];
 	const struct {
 		const char *name;
 		const char *value;
@@ -133,14 +60,17 @@ log_upload_send(esp_http_client_handle_t client, const char *session,
 		{ "Authorization", "Bearer " CONFIG_CARMON_UPLOAD_TOKEN },
 		{ "Content-Type", "text/csv" },
 		{ "X-Device-ID", CONFIG_CARMON_UPLOAD_DEVICE_ID },
-		{ "X-Session-ID", session },
-		{ "X-Batch-ID", batch },
+		{ "X-DLFS-Inode", inode },
+		{ "X-DLFS-CTime", ctime },
+		{ "X-Batch-ID", number },
 	};
 	esp_err_t err;
 	size_t i;
 	int status = 0;
 
-	(void)snprintf(batch, sizeof (batch), "%08" PRIu32, number);
+	(void)snprintf(inode, sizeof (inode), "%" PRIu32, batch->inode);
+	(void)snprintf(ctime, sizeof (ctime), "%" PRIu64, batch->ctime);
+	(void)snprintf(number, sizeof (number), "%08" PRIu32, batch->number);
 	for (i = 0; i < sizeof (headers) / sizeof (headers[0]); i++) {
 		err = esp_http_client_set_header(client,
 		    headers[i].name, headers[i].value);
@@ -148,8 +78,8 @@ log_upload_send(esp_http_client_handle_t client, const char *session,
 			goto out;
 		}
 	}
-
-	err = esp_http_client_set_post_field(client, data, (int)len);
+	err = esp_http_client_set_post_field(client, batch->data,
+	    (int)batch->len);
 	if (err != ESP_OK) {
 		goto out;
 	}
@@ -157,22 +87,24 @@ log_upload_send(esp_http_client_handle_t client, const char *session,
 	if (err == ESP_OK) {
 		status = esp_http_client_get_status_code(client);
 		if (status != 200 && status != 201) {
-			err = ESP_FAIL;
+			err = ESP_ERR_INVALID_RESPONSE;
 		}
 	}
-
 out:
-	ESP_LOGI(log_upload_tag, "Batch %s: %s, HTTP=%d, bytes=%u",
-	    batch, esp_err_to_name(err), status, (unsigned int)len);
-	if (err != ESP_OK) {
-		(void)esp_http_client_close(client);
-	}
+	ESP_LOGI(log_upload_tag, "Upload: inode=%" PRIu32
+	    ", offset=%" PRIu64 ", batch=%s, bytes=%u: %s, HTTP=%d",
+	    batch->inode, batch->offset, number, (unsigned int)batch->len,
+	    esp_err_to_name(err), status);
+
+	/* Release TLS memory before the next progress.php request. */
+	(void)esp_http_client_close(client);
 	return (err);
 }
 
 /*
- * Keep one pending batch during outages. While sending or retrying it,
- * leave later records in the bounded queue; the producer never waits.
+ * Request one SD batch at a time and retain it until acknowledged.
+ * Only port_task() reads DLFS; this task performs all HTTPS operations.
+ * Failed POSTs reuse exactly the same inode, number and CSV bytes.
  */
 static void
 log_upload_task(void *arg)
@@ -184,78 +116,161 @@ log_upload_task(void *arg)
 		.timeout_ms = 10000,
 		.disable_auto_redirect = true,
 	};
+	const log_upload_batch_t *batch = log_upload_batch_buffer;
+	log_upload_progress_t progress;
+	uint32_t inode;
+	bool valid;
 	esp_http_client_handle_t client;
-	char session[19];
-	uint32_t number = 1;
-	size_t len;
+	esp_err_t err;
 
 	(void)arg;
 	ESP_LOGI(log_upload_tag, "Waiting for WiFi and system UTC");
-	while (!wifi_is_connected() || time(NULL) < LOG_UPLOAD_TIME_MIN) {
-		vTaskDelay(pdMS_TO_TICKS(1000));
-	}
-	log_upload_new_session(session);
-
-	/* Reuse the client and connection for the lifetime of this task. */
 	while ((client = esp_http_client_init(&config)) == NULL) {
 		ESP_LOGW(log_upload_tag, "Cannot allocate HTTPS client");
 		vTaskDelay(pdMS_TO_TICKS(LOG_UPLOAD_RETRY_MS));
 	}
 
 	for (;;) {
-		len = log_upload_collect();
-		if (len == 0) {
-			continue;
+		while (!wifi_is_connected() ||
+		    time(NULL) < LOG_UPLOAD_TIME_MIN) {
+			vTaskDelay(pdMS_TO_TICKS(1000));
 		}
+		err = log_upload_get_progress(&progress);
+		if (err != ESP_OK) {
+			ESP_LOGW(log_upload_tag,
+			    "Cannot read server progress: %s",
+			    esp_err_to_name(err));
+			goto pause;
+		}
+		inode = progress.have_inode ? progress.inode : 0;
+		/* Give the reader the cursor and exclusive buffer ownership. */
+		log_upload_requested_progress = progress;
+		(void)xSemaphoreGive(log_upload_read_request);
+
+		/* Only HTTPS waits; port_task() polls the request semaphore. */
+		while (xSemaphoreTake(log_upload_batch_ready,
+		    portMAX_DELAY) != pdTRUE) {
+			/* Keep waiting for the outstanding read request. */
+		}
+		if (batch->error != 0) {
+			ESP_LOGW(log_upload_tag, "DLFS read failed: error=%d",
+			    batch->error);
+			goto pause;
+		}
+		if (batch->len == 0) {
+			goto pause;
+		}
+		if (batch->inode == inode) {
+			valid = batch->offset == progress.offset &&
+			    batch->number == progress.next_batch;
+		} else {
+			/* A successor log starts with its first CSV batch. */
+			valid = batch->inode > inode && batch->offset == 0 &&
+			    batch->number == 1;
+		}
+		if (!valid || batch->number == 0 ||
+		    batch->len > sizeof (batch->data) ||
+		    batch->data[batch->len - 1] != '\n') {
+			ESP_LOGE(log_upload_tag, "Invalid DLFS batch response");
+			goto pause;
+		}
+
 		for (;;) {
-			if (wifi_is_connected() && log_upload_send(client,
-			    session, number, log_upload_batch, len) == ESP_OK) {
+			if (wifi_is_connected() &&
+			    time(NULL) >= LOG_UPLOAD_TIME_MIN &&
+			    log_upload_send(client, batch) == ESP_OK) {
 				break;
 			}
 			vTaskDelay(pdMS_TO_TICKS(LOG_UPLOAD_RETRY_MS));
 		}
-
-		/* The server accepts exactly eight decimal digits per batch. */
-		if (number == LOG_UPLOAD_BATCH_MAX) {
-			log_upload_new_session(session);
-			number = 1;
-		} else {
-			number++;
-		}
+		/*
+		 * The next request returns buffer ownership to the reader.
+		 * Fetch the confirmed position only after a successful POST.
+		 */
+		continue;
+pause:
+		vTaskDelay(pdMS_TO_TICKS(LOG_UPLOAD_RETRY_MS));
 	}
+}
+
+/*
+ * Decode the server cursor without changing the caller's state on error.
+ * A missing session is distinct from the valid inode number zero.
+ */
+static esp_err_t
+log_upload_parse_progress(const char *data, size_t len,
+    log_upload_progress_t *progress)
+{
+	log_upload_progress_t result = { 0 };
+	const cJSON *device, *inode, *offset, *batch;
+	const char *end;
+	cJSON *root;
+	esp_err_t err = ESP_ERR_INVALID_RESPONSE;
+	size_t i;
+
+	root = cJSON_ParseWithLengthOpts(data, len + 1, &end, 1);
+	if (root == NULL) {
+		return (ESP_ERR_INVALID_RESPONSE);
+	}
+	if (!cJSON_IsObject(root) || end != data + len) {
+		goto out;
+	}
+	device = cJSON_GetObjectItemCaseSensitive(root, "device");
+	inode = cJSON_GetObjectItemCaseSensitive(root, "inode");
+	offset = cJSON_GetObjectItemCaseSensitive(root, "offset");
+	batch = cJSON_GetObjectItemCaseSensitive(root, "next_batch");
+	if (!cJSON_IsString(device) ||
+	    strcmp(device->valuestring, CONFIG_CARMON_UPLOAD_DEVICE_ID) != 0) {
+		goto out;
+	}
+
+	/* cJSON uses double; accept only exactly representable integers. */
+	if (!cJSON_IsNumber(offset) ||
+	    !(offset->valuedouble >= 0.0 &&
+	    offset->valuedouble <= 9007199254740991.0) ||
+	    floor(offset->valuedouble) != offset->valuedouble) {
+		goto out;
+	}
+	result.offset = (uint64_t)offset->valuedouble;
+	if (!cJSON_IsNull(inode)) {
+		if (!cJSON_IsNumber(inode) ||
+		    !(inode->valuedouble >= 0.0 &&
+		    inode->valuedouble <= UINT32_MAX) ||
+		    floor(inode->valuedouble) != inode->valuedouble) {
+			goto out;
+		}
+		result.have_inode = true;
+		result.inode = (uint32_t)inode->valuedouble;
+	}
+	if (cJSON_IsString(batch)) {
+		if (strlen(batch->valuestring) != 8 ||
+		    strspn(batch->valuestring, "0123456789") != 8) {
+			goto out;
+		}
+		for (i = 0; i < 8; i++) {
+			result.next_batch = result.next_batch * 10 +
+			    (uint32_t)(batch->valuestring[i] - '0');
+		}
+		if (result.next_batch == 0) {
+			goto out;
+		}
+	} else if (!cJSON_IsNull(batch) || !result.have_inode) {
+		goto out;
+	}
+	if (!result.have_inode &&
+	    (result.offset != 0 || result.next_batch != 1)) {
+		goto out;
+	}
+	*progress = result;
+	err = ESP_OK;
+out:
+	cJSON_Delete(root);
+	return (err);
 }
 
 #endif /* CONFIG_CARMON_UPLOAD_ENABLE */
 
-/* Copy a complete record before the caller can reuse its formatting buffer. */
-esp_err_t
-log_upload_enqueue(const char *data, size_t len)
-{
-#ifdef CONFIG_CARMON_UPLOAD_ENABLE
-	log_upload_record_t record = { 0 };
-
-	if (!log_upload_started) {
-		return (ESP_ERR_INVALID_STATE);
-	}
-	if (data == NULL || len == 0 || len > sizeof (record.data) ||
-	    data[len - 1] != '\n') {
-		return (ESP_ERR_INVALID_ARG);
-	}
-
-	record.len = (uint16_t)len;
-	memcpy(record.data, data, len);
-	if (xQueueSend(log_upload_queue, &record, 0) != pdTRUE) {
-		return (ESP_ERR_TIMEOUT);
-	}
-	return (ESP_OK);
-#else
-	(void)data;
-	(void)len;
-	return (ESP_ERR_INVALID_STATE);
-#endif
-}
-
-/* Initialize synchronously before port_task() starts producing records. */
+/* Initialize both directions before creating the HTTPS task. */
 esp_err_t
 log_upload_init(void)
 {
@@ -268,6 +283,8 @@ log_upload_init(void)
 	}
 	if (strncmp(CONFIG_CARMON_UPLOAD_URL, "https://", 8) != 0 ||
 	    CONFIG_CARMON_UPLOAD_URL[8] == '\0' ||
+	    strncmp(CONFIG_CARMON_UPLOAD_PROGRESS_URL, "https://", 8) != 0 ||
+	    CONFIG_CARMON_UPLOAD_PROGRESS_URL[8] == '\0' ||
 	    CONFIG_CARMON_UPLOAD_TOKEN[0] == '\0' ||
 	    strpbrk(CONFIG_CARMON_UPLOAD_TOKEN, "\r\n") != NULL ||
 	    len == 0 || len > 64 || !isalnum((unsigned char)device[0]) ||
@@ -276,20 +293,170 @@ log_upload_init(void)
 		return (ESP_ERR_INVALID_ARG);
 	}
 
-	log_upload_queue = xQueueCreateStatic(LOG_UPLOAD_QUEUE_SIZE,
-	    sizeof (log_upload_record_t), log_upload_queue_storage,
-	    &log_upload_queue_control);
-	if (log_upload_queue == NULL) {
+	/* Do not consume internal RAM if PSRAM is absent or exhausted. */
+	log_upload_batch_buffer = heap_caps_calloc(1,
+	    sizeof (*log_upload_batch_buffer),
+	    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+	if (log_upload_batch_buffer == NULL) {
 		return (ESP_ERR_NO_MEM);
+	}
+
+	log_upload_read_request = xSemaphoreCreateBinaryStatic(
+	    &log_upload_read_control);
+	if (log_upload_read_request == NULL) {
+		goto fail;
+	}
+	log_upload_batch_ready = xSemaphoreCreateBinaryStatic(
+	    &log_upload_batch_control);
+	if (log_upload_batch_ready == NULL) {
+		vSemaphoreDelete(log_upload_read_request);
+		log_upload_read_request = NULL;
+		goto fail;
 	}
 	if (xTaskCreatePinnedToCore(log_upload_task, "log_upload",
 	    LOG_UPLOAD_STACK_SIZE, NULL, LOG_UPLOAD_PRIORITY, NULL, 0) !=
 	    pdPASS) {
-		vQueueDelete(log_upload_queue);
-		log_upload_queue = NULL;
-		return (ESP_ERR_NO_MEM);
+		vSemaphoreDelete(log_upload_batch_ready);
+		log_upload_batch_ready = NULL;
+		vSemaphoreDelete(log_upload_read_request);
+		log_upload_read_request = NULL;
+		goto fail;
 	}
 	log_upload_started = true;
 #endif
 	return (ESP_OK);
+
+#ifdef CONFIG_CARMON_UPLOAD_ENABLE
+fail:
+	heap_caps_free(log_upload_batch_buffer);
+	log_upload_batch_buffer = NULL;
+	return (ESP_ERR_NO_MEM);
+#endif
+}
+
+/*
+ * Fetch the confirmed server cursor from HTTPS task context.
+ * The result is published only after a complete, valid HTTP 200 response.
+ */
+esp_err_t
+log_upload_get_progress(log_upload_progress_t *progress)
+{
+#ifdef CONFIG_CARMON_UPLOAD_ENABLE
+	const char *url = CONFIG_CARMON_UPLOAD_PROGRESS_URL;
+	const esp_http_client_config_t config = {
+		.url = url,
+		.method = HTTP_METHOD_GET,
+		.crt_bundle_attach = esp_crt_bundle_attach,
+		.timeout_ms = 10000,
+		.disable_auto_redirect = true,
+	};
+
+	esp_http_client_handle_t client;
+	esp_err_t err;
+	char response[512];
+	int len, status = 0;
+
+	if (progress == NULL || strncmp(url, "https://", 8) != 0 ||
+	    url[8] == '\0') {
+		return (ESP_ERR_INVALID_ARG);
+	}
+	if (!wifi_is_connected()) {
+		return (ESP_ERR_INVALID_STATE);
+	}
+	client = esp_http_client_init(&config);
+	if (client == NULL) {
+		return (ESP_ERR_NO_MEM);
+	}
+	err = esp_http_client_set_header(client, "Authorization",
+	    "Bearer " CONFIG_CARMON_UPLOAD_TOKEN);
+	if (err != ESP_OK) {
+		goto out;
+	}
+	err = esp_http_client_set_header(client, "X-Device-ID",
+	    CONFIG_CARMON_UPLOAD_DEVICE_ID);
+	if (err != ESP_OK) {
+		goto out;
+	}
+	err = esp_http_client_open(client, 0);
+	if (err != ESP_OK) {
+		goto out;
+	}
+	if (esp_http_client_fetch_headers(client) < 0) {
+		err = ESP_FAIL;
+		goto out;
+	}
+	status = esp_http_client_get_status_code(client);
+	if (status != 200) {
+		err = ESP_ERR_INVALID_RESPONSE;
+		goto out;
+	}
+	len = esp_http_client_read_response(client, response,
+	    sizeof (response) - 1);
+	if (len < 0) {
+		err = ESP_FAIL;
+		goto out;
+	}
+	if (!esp_http_client_is_complete_data_received(client)) {
+		err = ESP_ERR_INVALID_RESPONSE;
+		goto out;
+	}
+	response[len] = '\0';
+	err = log_upload_parse_progress(response, (size_t)len, progress);
+out:
+	ESP_LOGI(log_upload_tag, "Progress: %s, HTTP=%d",
+	    esp_err_to_name(err), status);
+	(void)esp_http_client_cleanup(client);
+	return (err);
+#else
+	(void)progress;
+	return (ESP_ERR_INVALID_STATE);
+#endif
+}
+
+/* Copy the latest server cursor to port_task() without waiting. */
+bool
+log_upload_take_progress(log_upload_progress_t *progress)
+{
+#ifdef CONFIG_CARMON_UPLOAD_ENABLE
+	if (!log_upload_started || progress == NULL ||
+	    log_upload_read_request == NULL ||
+	    xSemaphoreTake(log_upload_read_request, 0) != pdTRUE) {
+		return (false);
+	}
+	*progress = log_upload_requested_progress;
+	return (true);
+#else
+	(void)progress;
+	return (false);
+#endif
+}
+
+/*
+ * Signal a complete reply, including empty batches and read errors.
+ * Keep its contents unchanged until the next progress request is consumed.
+ */
+bool
+log_upload_publish_batch(const log_upload_batch_t *batch)
+{
+#ifdef CONFIG_CARMON_UPLOAD_ENABLE
+	return (log_upload_started && batch != NULL &&
+	    batch == log_upload_batch_buffer &&
+	    batch->len <= sizeof (batch->data) &&
+	    log_upload_batch_ready != NULL &&
+	    xSemaphoreGive(log_upload_batch_ready) == pdTRUE);
+#else
+	(void)batch;
+	return (false);
+#endif
+}
+
+/* Return the single batch buffer; only the DLFS reader may modify it. */
+log_upload_batch_t *
+log_upload_get_batch_buffer(void)
+{
+#ifdef CONFIG_CARMON_UPLOAD_ENABLE
+	return (log_upload_started ? log_upload_batch_buffer : NULL);
+#else
+	return (NULL);
+#endif
 }
