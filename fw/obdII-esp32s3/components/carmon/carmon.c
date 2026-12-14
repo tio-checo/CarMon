@@ -25,6 +25,7 @@
 #include "ee24.h"
 #include "gps.h"
 #include "lcd_term.h"
+#include "log_upload.h"
 #include "master_comm.h"
 #include "obd.h"
 #include "pic_core.h"
@@ -1000,6 +1001,20 @@ cm_conf(char *data, int ln)
 	return EAGAIN;
 }
 
+/*
+ * Save CSV record to the SD card and remote server.
+ *
+ * Mirror the original CSV bytes without waiting for the network.
+ * Preserve the DLFS return value; a full upload queue affects only its copy.
+ * Called only from port_task(), like the original logging functions.
+ */
+static ssize_t
+cm_log_write(const char *data, size_t len)
+{
+	(void)log_upload_enqueue(data, len);
+	return (dlfs_write(0, data, len));
+}
+
 /* Logs PID value to log device. */
 static BOOL
 cm_log_pid(unsigned char *d, int ln, const char *ts)
@@ -1049,11 +1064,9 @@ cm_log_pid(unsigned char *d, int ln, const char *ts)
 	}
 
 	/*
-	 * Write log record to log device.
-	 * dlfs_write() is non-blocking function, so can be called
-	 * from interrupt context.
+	 * Write log record to log devices (SD card and remote server).
 	 */
-	return (dlfs_write(0, log_record, strlen(log_record)) > 0);
+	return (cm_log_write(log_record, strlen(log_record)) > 0);
 }
 
 /* Logs GPS data to log device. */
@@ -1082,11 +1095,9 @@ cm_log_gps(char *d)
 	strcat(log_record, "\r\n");
 
 	/*
-	 * Write log record to log device.
-	 * dlfs_write() is non-blocking function, so can be called
-	 * from interrupt context.
+	 * Write log record to log devices (SD card and remote server).
 	 */
-	dlfs_write(0, log_record, strlen(log_record));
+	cm_log_write(log_record, strlen(log_record));
 }
 
 /* Logs Carmon Event to log device. */
@@ -1132,11 +1143,9 @@ cm_log_cme(char *event_id, unsigned int value, unsigned int ln, const char *ts)
 	log_record[pos++] = '\n';
 
 	/*
-	 * Write log record to log device.
-	 * dlfs_write() is non-blocking function, so can be called
-	 * from interrupt context.
+	 * Write log record to log devices (SD card and remote server).
 	 */
-	dlfs_write(0, log_record, pos);
+	cm_log_write(log_record, pos);
 }
 
 /* Logs dlfs kstats to log device. */
@@ -1173,11 +1182,9 @@ cm_log_dlfs_kstat(void)
 	log_record[pos++] = '\n';
 
 	/*
-	 * Write log record to the log device.
-	 * dlfs_write() is non-blocking function, so can be called
-	 * from interrupt context.
+	 * Write log record to the log devices (SD card and remote server).
 	 */
-	dlfs_write(0, log_record, pos);
+	cm_log_write(log_record, pos);
 }
 
 /*

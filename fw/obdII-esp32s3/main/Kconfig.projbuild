@@ -23,4 +23,26 @@ menu "CarMon network"
         help
             CarMon protocol connection for one client at a time.
 
+    config CARMON_UPLOAD_ENABLE
+        bool "Upload CSV logs over HTTPS"
+        default n
+
+    if CARMON_UPLOAD_ENABLE
+
+    config CARMON_UPLOAD_URL
+        string "CSV upload URL (https://.../upload.php)"
+        default ""
+
+    config CARMON_UPLOAD_TOKEN
+        string "CSV upload bearer token"
+        default ""
+        help
+            Stored in sdkconfig and compiled into the firmware.
+            Do not commit the real token.
+
+    config CARMON_UPLOAD_DEVICE_ID
+        string "CSV upload device ID"
+        default "carmon-01"
+
+    endif
 endmenu

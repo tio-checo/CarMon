@@ -16,6 +16,8 @@
 #include "tcp.h"
 #include "wifi.h"
 
+#include "log_upload.h"
+
 /* local variables */
 static const char *network_tag = "network";
 static bool network_started;
@@ -46,6 +48,7 @@ network_task(void *arg)
 	ESP_LOGI(network_tag, "Waiting for WiFi/DHCP; TCP port=%u",
 	    (unsigned int)CONFIG_CARMON_TCP_PORT);
 	ESP_LOGI(network_tag, "CarMon protocol over TCP; peripheral backends are not active");
+
 	vTaskDelete(NULL);
 	return;
 
@@ -59,8 +62,21 @@ fail:
 esp_err_t
 network_init(void)
 {
+	esp_err_t err;
+
 	if (network_started)
 		return ESP_ERR_INVALID_STATE;
+
+	/*
+	 * Initialize upload to remote server.
+	 * Initialize the CSV queue before port_task() can produce records.
+	 */
+	err = log_upload_init();
+	if (err != ESP_OK) {
+		ESP_LOGW(network_tag, "CSV upload initialization failed: %s",
+		    esp_err_to_name(err));
+	}
+
 	if (xTaskCreatePinnedToCore(network_task, "network", 4096, NULL, 5,
 	    NULL, 0) != pdPASS)
 		return ESP_ERR_NO_MEM;
