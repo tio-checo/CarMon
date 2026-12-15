@@ -11,6 +11,8 @@
 
 #include <sys/time.h>
 
+/* constants */
+
 /* Carmon module commands */
 #define	CM_CMD_CONF		'C'	/* configure the module */
 
@@ -20,6 +22,48 @@
 #define CM_VEHICLE_MOVING	0x04	/* vehicle is moving */
 #define CM_DPF_REJUV_INPROGRESS	0x08	/* DPF rejuvenation in progress */
 #define CM_DISPLAY_DPF_DIST	0x10	/* display DPF distance since rejuv. */
+
+/*
+ * Defaults values for periodic acquisition mode.
+ * Used in case EEPROM parameters are invalid.
+ */
+/*
+ * Activates periodic acquisition of PID values.
+ *  - sample rate:  10ms
+ *  - Fast group (9 PIDs)
+ *    0C - RPM
+ *    10 - MAF
+ *    23 - Rail pressure
+ *    EF - DPF differential pressure
+ *    11 - Absolute throttle position
+ *    24 - O2 sensor 1 equivalence ratio and voltage
+ *    2D - EGR error
+ *    34 - O2 sensor 1 equivalence ratio and current
+ *    4C - Commanded throttle actuator
+ *
+ *  - Medium group (6 PIDs)
+ *    04 - Calculated load
+ *    0B - Intake manifold absolute pressure
+ *    0D - Vehicle speed
+ *    2C - Commanded EGR
+ *    49 - Accelerator pedal position D
+ *    42 - Control module voltage
+ *    
+ *  - Slow group (6 PIDs)
+ *    05 - Engine coolant temperature
+ *    0F - Intake air temperature
+ *    33 - Barometric pressure
+ *    78 - EGT bank 1
+ *    AD - Injector Feedback Values
+ *    DD - DPF accumulation ratio
+ */
+#define	CM_AUTOSCAN_SR		"000A"
+#define	CM_AUTOSCAN_PIDG	"0906060C1023EF11242D344C040B0D2C4942050F3378ADDD"
+
+/* "sample rate" EEPROM parameter number */
+#define CM_EEPAR_SR		1
+/* "PID groups" EEPROM parameter number */
+#define CM_EEPAR_PIDG		2
 
 /* types */
 /* Operating modes. */

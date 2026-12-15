@@ -39,47 +39,6 @@
 #include <time.h>
 
 /* constants */
-/*
- * Defaults values for periodic acquisition mode.
- * Used in case EEPROM parameters are invalid.
- */
-/*
- * Activates periodic acquisition of PID values.
- *  - sample rate:  10ms
- *  - Fast group (9 PIDs)
- *    0C - RPM
- *    10 - MAF
- *    23 - Rail pressure
- *    EF - DPF differential pressure
- *    11 - Absolute throttle position
- *    24 - O2 sensor 1 equivalence ratio and voltage
- *    2D - EGR error
- *    34 - O2 sensor 1 equivalence ratio and current
- *    4C - Commanded throttle actuator
- *
- *  - Medium group (6 PIDs)
- *    04 - Calculated load
- *    0B - Intake manifold absolute pressure
- *    0D - Vehicle speed
- *    2C - Commanded EGR
- *    49 - Accelerator pedal position D
- *    42 - Control module voltage
- *    
- *  - Slow group (6 PIDs)
- *    05 - Engine coolant temperature
- *    0F - Intake air temperature
- *    33 - Barometric pressure
- *    78 - EGT bank 1
- *    AD - Injector Feedback Values
- *    DD - DPF accumulation ratio
- */
-#define	CM_AUTOSCAN_SR		"000A"
-#define	CM_AUTOSCAN_PIDG	"0906060C1023EF11242D344C040B0D2C4942050F3378ADDD"
-
-/* "sample rate" EEPROM parameter number */
-#define CM_EEPAR_SR		1
-/* "PID groups" EEPROM parameter number */
-#define CM_EEPAR_PIDG		2
 
 /* local macros */
 /* sets car state */
@@ -1331,50 +1290,6 @@ cm_log_sync(void)
 	return (dlfs_sync(0));
 }
 
-/*
- * Initialize CarMon state and logging.
- * Unavailable storage does not prevent initialization.
- */
-int
-cm_init(void)
-{
-	int err;
-
-	/* Enter 'autonomous mode' after power up. */
-	cm_conf_st = CM_CONF_ST_INIT;
-	cm_auto_st = CM_AUTO_ST_WAIT4CORESVC;
-	cm_assist_st = CM_ASSIST_ST_INIT;
-	cm_next_mode_send_ack = FALSE;
-	cm_mode = cm_next_mode = CM_MODE_AUTONOMOUS;
-
-	/* Set id of module in response structure. */
-	mcom_response_init(&cm_resp_ack_nak, MCOMM_CM_ID);
-
-	/* Initialize logging; continue even if storage is unavailable. */
-	err = cm_log_init();
-	if (err != 0) {
-		ESP_LOGW("carmon", "Log initialization failed: %d", err);
-	} else {
-		ESP_LOGI("carmon", "OBD log opened");
-	}
-
-	/* Reset car state. */
-	cm_car_state = 0;
-	cm_stv.dpf_dt = 0;
-	cm_stv.dpf_speed = 0;
-	cm_stv.dpf_dist = 0;
-
-	cm_dpf_time = esp_timer_get_time();
-
-	/* Used for periodic log of dlfs kstats. */
-	return (rtl_timer_init(&cm_log_timer, CM_LOG_PERIOD));
-
-#if 0
-	/* Register and enable main service routine. */
-	rtl_svc_init("CarMon", cm_main_svc, TRUE, TRUE);
-#endif
-}
-
 /* Returns current operating mode. */
 cm_mode_t
 cm_get_mode(void)
@@ -1454,4 +1369,48 @@ cm_gps_callback(char *d)
 	if (cm_log_enabled() && cm_ecu_pid_logged) {
 		cm_log_gps(d);
 	}
+}
+
+/*
+ * Initialize CarMon state and logging.
+ * Unavailable storage does not prevent initialization.
+ */
+int
+cm_init(void)
+{
+	int err;
+
+	/* Enter 'autonomous mode' after power up. */
+	cm_conf_st = CM_CONF_ST_INIT;
+	cm_auto_st = CM_AUTO_ST_WAIT4CORESVC;
+	cm_assist_st = CM_ASSIST_ST_INIT;
+	cm_next_mode_send_ack = FALSE;
+	cm_mode = cm_next_mode = CM_MODE_AUTONOMOUS;
+
+	/* Set id of module in response structure. */
+	mcom_response_init(&cm_resp_ack_nak, MCOMM_CM_ID);
+
+	/* Initialize logging; continue even if storage is unavailable. */
+	err = cm_log_init();
+	if (err != 0) {
+		ESP_LOGW("carmon", "Log initialization failed: %d", err);
+	} else {
+		ESP_LOGI("carmon", "OBD log opened");
+	}
+
+	/* Reset car state. */
+	cm_car_state = 0;
+	cm_stv.dpf_dt = 0;
+	cm_stv.dpf_speed = 0;
+	cm_stv.dpf_dist = 0;
+
+	cm_dpf_time = esp_timer_get_time();
+
+	/* Used for periodic log of dlfs kstats. */
+	return (rtl_timer_init(&cm_log_timer, CM_LOG_PERIOD));
+
+#if 0
+	/* Register and enable main service routine. */
+	rtl_svc_init("CarMon", cm_main_svc, TRUE, TRUE);
+#endif
 }

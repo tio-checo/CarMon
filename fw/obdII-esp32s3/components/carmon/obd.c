@@ -12,6 +12,7 @@
 #include "can_hal.h"
 #include "can_twai.h"
 #include "carmon.h"
+#include "ee24.h"
 #include "helpers.h"
 #include "mon.h"
 
@@ -278,6 +279,9 @@ static void
 obd_autoscan_task(void *arg)
 {
 	esp_timer_handle_t timer;
+	uint32_t period_us = OBD_AUTOSCAN_PERIOD_US;
+	unsigned char *sr_pv;
+	int sr_ln;
 
 	/* Local states */
 	enum {
@@ -297,13 +301,26 @@ obd_autoscan_task(void *arg)
 	};
 
 	(void)arg;
+
+	/*
+	 * Before starting the timer, read sampling rate from cached
+	 * EEPROM parameter, only once after power up.
+	 */
+	if (ee24_getpar(CM_EEPAR_SR, &sr_ln, &sr_pv) == 0 && sr_ln == 2) {
+		uint32_t period_ms = 256U * sr_pv[0] + sr_pv[1];
+
+		/* Keep the default if the stored period is zero. */
+		if (period_ms != 0) {
+			period_us = period_ms * 1000U;
+		}
+	}
+
 	ESP_ERROR_CHECK(esp_timer_create(&config, &timer));
-	ESP_ERROR_CHECK(esp_timer_start_periodic(timer,
-	    OBD_AUTOSCAN_PERIOD_US));
+	ESP_ERROR_CHECK(esp_timer_start_periodic(timer, period_us));
 
 	/*
 	 * Start in normal mode.
-	 * If ECU is not ready yet, we will switch to listen-only mode.
+	 * If ECU is not ready yet, listen-only mode will be entered.
 	 */
 	can_state = OBD_AUTOSCAN_CAN_NORMAL;
 
