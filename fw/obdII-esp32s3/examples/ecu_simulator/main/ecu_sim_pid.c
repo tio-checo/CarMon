@@ -33,8 +33,8 @@ static const ecu_sim_pid_t ecu_sim_pids[] = {
 	/* RPM = (256 * A + B) / 4. */
 	{ OBD_PID_RPM, 2, {
 	    (ECU_SIM_RPM * 4) >> 8, (ECU_SIM_RPM * 4) & 0xff } },
-	/* Vehicle stopped, engine running. */
-	{ OBD_PID_SPEED, 1, { 0x00 } },
+	/* Vehicle moving at 50 km/h. */
+	{ OBD_PID_SPEED, 1, { 50 } },
 	/* Intake air: 25 degrees Celsius. */
 	{ 0x0f, 1, { 0x41 } },
 	/* Mass air flow: 15 g/s. */
