@@ -283,6 +283,9 @@ obd_autoscan_task(void *arg)
 	unsigned char *sr_pv;
 	int sr_ln;
 
+	/* Clear the waiting indication only on the first valid PID. */
+	BOOL ecu_online = FALSE;
+
 	/* Local states */
 	enum {
 		OBD_AUTOSCAN_CAN_NORMAL,	/* Reading PIDs from ECU */
@@ -423,6 +426,7 @@ obd_autoscan_task(void *arg)
 			if (err == ETIMEDOUT || err == EIO || err == ENODEV ||
 			    err == EBUSY) {
 				/* Indicate waiting for ECU as after startup. */
+				ecu_online = FALSE;
 				rtl_hb_mode(HB_MODE_FIFTY_FIFTY, 500, 0);
 				ESP_LOGD("obd", "Autoscan PID %02X failed: %d",
 				    (unsigned int)pid, err);
@@ -460,6 +464,15 @@ obd_autoscan_task(void *arg)
 				    (unsigned int)pid, err);
 
 				break;
+			}
+
+			/*
+			 * ECU is back after outage, turn the LED indicator off.
+			 * Leave subsequent LED updates to the EGT alarm.
+			 */
+			if (!ecu_online) {
+				rtl_hb_mode(HB_MODE_OFF, 0, 0);
+				ecu_online = TRUE;
 			}
 
 			/* Valid PID received from ECU, process it */
