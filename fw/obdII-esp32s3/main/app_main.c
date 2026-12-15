@@ -10,6 +10,7 @@
 #include "carmon.h"
 #include "dlfs.h"
 #include "gps.h"
+#include "lcd_term.h"
 #include "log_upload.h"
 #include "master_comm.h"
 #include "mon.h"
@@ -66,6 +67,9 @@ port_task(void *arg)
 
 			/* Handle data received from GPS */
 			gps_main_svc();
+
+			/* Refresh the LCD terminal from task context. */
+			(void)lcdterm_svc();
 
 			/* Flush queued DLFS sectors from task context. */
 			dlfs_flush_ul_svc();

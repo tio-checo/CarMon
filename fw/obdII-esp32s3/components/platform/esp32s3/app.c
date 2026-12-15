@@ -79,15 +79,20 @@ carmon_app_init(void)
 		ESP_LOGW("carmon", "GPS initialization failed: %d", err);
 	}
 
+	/* LCD is optional; report initialization errors and keep running. */
+	err = lcdterm_init();
+	if (err != 0) {
+		ESP_LOGW("carmon", "LCD initialization failed: %d", err);
+	}
+
 	if (!carmon_platform_ready()) {
 		return (ENOTSUP);
 	}
+
 /*
 	Bluetooth is unused on ESP32-S3
 	INIT(bt_init());
-*/
 	INIT(lcdterm_init());
-/*
 	INIT(can_init());
 	INIT(obd_init());
 	INIT(mcom_init());

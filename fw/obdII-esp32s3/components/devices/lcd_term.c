@@ -1,18 +1,20 @@
-#include <stdio.h>
 /*********************************************************************
  *
- * Copyright(c) 2015, 2023
+ * Copyright(c) 2015, 2026, Tio(c)
  *
  * Support for LCD terminal connected via I2C bus.
  *
  *********************************************************************/
 
 #include <errno.h>
-
+#include <stdio.h>
 
 #include "i2c_hal.h"
 #include "lcd_term.h"
 #include "rt_light.h"
+
+#include "driver/i2c_master.h"
+#include "esp_log.h"
 
 /* constants */
 /* I2C address of LCD terminal */
@@ -52,6 +54,13 @@
 /* local types */
 
 /* local variables */
+
+/* I2C device representing LCD terminal on the shared I2C bus. */
+static i2c_master_dev_handle_t lcdterm_dev;
+
+/* Ambient light sensor on the same I2C bus. */
+static i2c_master_dev_handle_t lcdterm_als_dev;
+
 /* state machine handling communication with the terminal */
 static enum {
 	LCDTERM_ST_IDLE = 0,	/* state machine idle */
@@ -59,7 +68,6 @@ static enum {
 	LCDTERM_ST_WAIT,	/* Wait for a while  */
 
 	LCDTERM_ST_ALS1,	/* Read ALS and calculate LCD backlight */
-	LCDTERM_ST_ALS2,
 
 	LCDTERM_ST_SENDFB1,	/* Write framebuffer */
 	LCDTERM_ST_SENDFB2
@@ -83,13 +91,14 @@ static rtl_timer_t *lcdterm_timer;
 /* local functions */
 
 /*
- * Main service routine - called periodically from timer interrupt.
- * Handles communication with LCDTERM.
+ * Main service routine - called periodically from port_task().
+ * Handles synchronous communication with LCDTERM.
  */
-static int
+int
 lcdterm_svc(void)
 {
 	int i, j, ali;
+	esp_err_t err = 0;
 
 	switch (lcdterm_st) {
 	/* service idle */
@@ -104,6 +113,7 @@ lcdterm_svc(void)
 		if (rtl_timer_expired(lcdterm_timer)) {
 			rtl_timer_init(&lcdterm_timer, LCDTERM_FB_REFRESH_RATE);
 
+			/* Proceed with reading ALS */
 			lcdterm_st = LCDTERM_ST_ALS1;
 		}
 
@@ -112,24 +122,28 @@ lcdterm_svc(void)
 	/*
 	 * Read Ambient Light Sensor.
 	 *
-	 * Grab I2C bus.
-	 */
-	case LCDTERM_ST_ALS1:
-		if (i2c_request_bus() == 0) {
-			lcdterm_st = LCDTERM_ST_ALS2;
-		}
-		break;
-
-	/*
-	 * Read Ambient Light Sensor.
-	 *
 	 * Get value from the device and use it to calculate LCD backlight.
 	 */
-	case LCDTERM_ST_ALS2:
-		if (i2c_random_read(ALS_I2C_ADDRESS,
-		    ALS_REG_LUX_HIGH, &lcdterm_backlight, 1) == EAGAIN) {
+	case LCDTERM_ST_ALS1: {
+		uint8_t reg = ALS_REG_LUX_HIGH;
+		uint8_t raw;
+
+		/* Refresh the LCD even if ALS is unavailable. */
+		lcdterm_st = LCDTERM_ST_SENDFB1;
+		if (lcdterm_als_dev == NULL)
+			break;
+
+		err = i2c_master_transmit_receive(lcdterm_als_dev,
+		    &reg, sizeof (reg), &raw, sizeof (raw), 20);
+		if (err != ESP_OK) {
+			ESP_LOGW("lcdterm",
+			    "ALS read failed, keeping backlight: %s",
+			    esp_err_to_name(err));
 			break;
 		}
+
+		/* Convert only a successfully received sample. */
+		lcdterm_backlight = raw;
 
 		/*
 		 * Calculate light intensity from obtained raw value -
@@ -160,8 +174,8 @@ lcdterm_svc(void)
 		}
 
 		lcdterm_st = LCDTERM_ST_SENDFB1;
-		
-		break;
+
+	} break;
 
 	/*
 	 * Send framebuffer to the terminal - phase 1.
@@ -198,20 +212,20 @@ lcdterm_svc(void)
 	 * each byte is received.
 	 */
 	case LCDTERM_ST_SENDFB2:
-		if (i2c_write(LCDTERM_I2C_ADDRESS,
-		    (unsigned char *) lcdterm_i2c_buf,
-		    sizeof (lcdterm_i2c_buf)) == EAGAIN)
-			break;
+		err = i2c_master_transmit(lcdterm_dev,
+		    (const uint8_t *)lcdterm_i2c_buf,
+		    sizeof (lcdterm_i2c_buf), 100);
 
-		/* Release I2C bus */
-		i2c_release_bus();
-
+		/* Retry on the next refresh, including after a write error. */
 		lcdterm_st = LCDTERM_ST_WAIT;
+		if (err != ESP_OK) {
+			ESP_LOGW("lcdterm", "Framebuffer write failed: %s",
+			    esp_err_to_name(err));
+		}
 		break;
-
 	} /* switch */
 
-	return 0;
+	return (err);
 }
 
 /* global functions */
@@ -221,18 +235,50 @@ lcdterm_svc(void)
 int
 lcdterm_init(void)
 {
+	i2c_master_bus_handle_t bus;
+	i2c_device_config_t config = {
+		.dev_addr_length = I2C_ADDR_BIT_LEN_7,
+		.device_address = LCDTERM_I2C_ADDRESS,
+		.scl_speed_hz = 10000,
+	};
+	int err;
+#if 0
 	/* Register and enable LCDTERM service. */
 	rtl_svc_init("lcdterm", lcdterm_svc, TRUE, FALSE);
+#endif /* 0 */
 
-	/* Initialize LCD backlight value to minimum. */
+	/* Use the bus already initialized by i2c_init(). */
+	err = i2c_master_get_bus_handle(I2C_NUM_0, &bus);
+	if (err != ESP_OK)
+		return (err);
+
+	err = i2c_master_bus_add_device(bus, &config, &lcdterm_dev);
+	if (err != ESP_OK)
+		return (err);
+
+	/* Initial backlight until the first successful ALS read. */
 	lcdterm_backlight = 0x01;
 
 	/* Initialize timer controlling frame buffer refresh rate. */
-	rtl_timer_init(&lcdterm_timer, LCDTERM_INIT_WAIT);
+	err = rtl_timer_init(&lcdterm_timer, LCDTERM_INIT_WAIT);
+	if (err != 0) {
+		(void)i2c_master_bus_rm_device(lcdterm_dev);
+		lcdterm_dev = NULL;
+		return (err);
+	}
+
+	/* ALS is optional; the LCD remains usable without it. */
+	config.device_address = ALS_I2C_ADDRESS;
+	config.scl_speed_hz = 100000;
+	err = i2c_master_bus_add_device(bus, &config, &lcdterm_als_dev);
+	if (err != ESP_OK) {
+		ESP_LOGW("lcdterm", "ALS initialization failed: %s",
+		    esp_err_to_name(err));
+	}
 
 	/* Initialize frame buffer to something readable. */
 	snprintf(lcdterm_fb, sizeof (lcdterm_fb),
-	    " Tio(c) CarMon  "		/* row 1 */
+	    " Tio(c) CarMon  "	/* row 1 */
 	    "  2015 - 2024  ");	/* row 2 */
 	/*
 	 * snprintf() writes null byte at the end of the framebuffer,

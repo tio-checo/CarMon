@@ -17,6 +17,12 @@
 extern int lcdterm_init(void);
 
 /*
+ * Refresh the terminal from port_task(), never from an ISR.
+ * Returns 0 on success or while waiting, otherwise an I2C error code.
+ */
+extern int lcdterm_svc(void);
+
+/*
  * Returns information about framebuffer.
  *
  * Return values:
