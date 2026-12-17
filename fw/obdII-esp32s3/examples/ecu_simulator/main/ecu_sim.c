@@ -89,7 +89,6 @@ ecu_sim_process_request(const uint8_t *request, int ln)
 	err = can_isotp_send(&ecu_sim_response_addr, response,
 	    response_ln, ECU_SIM_TX_TIMEOUT);
 	if (err != 0) {
-		/* A CAN timeout does not cancel the pending frame. */
 		ESP_LOGW("ecu_sim", "ISO-TP response failed: %d", err);
 		return;
 	}

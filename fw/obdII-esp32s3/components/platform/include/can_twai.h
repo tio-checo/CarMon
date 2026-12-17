@@ -55,21 +55,19 @@ extern int can_twai_receive_timed(can_frame_t *, uint32_t *, int);
  *   EINVAL     Invalid frame pointer, identifier, data length,
  *              or nonpositive timeout.
  *   ENODEV     CAN node has not been created.
- *   EBUSY      Previous transmission is still pending, or the
- *              driver could not accept the new frame immediately.
- *   ENOTSUP    Transmission is not supported in the current mode,
- *              for example listen-only mode.
- *   ETIMEDOUT  Frame was accepted, but the completion wait expired.
- *   EIO        Transmission failed, a driver operation failed,
+ *   EBUSY      Previous transmission is still pending, bus-off
+ *              recovery is in progress, or the driver could not
+ *              accept the new frame immediately.
+ *   ENOTSUP    Transmission is not supported in the current mode.
+ *   ETIMEDOUT  Transmission timed out and the controller was
+ *              successfully reinitialized.
+ *   EIO        Transmission failed, controller recovery failed,
  *              or the completion state was inconsistent.
  *
- * A completion wait failure does not cancel the transmission,
- * stop the node, or release storage still used by the driver.
- * The frame may be transmitted after ETIMEDOUT is returned.
- *
- * Before submitting a new frame, the next call checks that the
- * previous transmission has finished, consumes and discards its
- * result, and releases its storage.
+ * If transmission is still pending when the timeout expires,
+ * replace the TWAI node using the last successful configuration.
+ * Pending RX frames are discarded. The original frame is not
+ * resubmitted by the application.
  *
  * Do not combine this interface with the asynchronous TX service.
  */

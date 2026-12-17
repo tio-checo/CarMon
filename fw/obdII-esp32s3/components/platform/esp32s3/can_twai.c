@@ -67,6 +67,21 @@ static twai_node_handle_t can_twai_node;
  */
 static bool can_twai_stop_required;
 
+/* Controller recovery from bus-off has been initiated. */
+static bool can_twai_recovering;
+
+/*
+ * Last successfully applied controller configuration.
+ * Used to reinitialize the controller after a TX timeout.
+ */
+static struct {
+	int		mode;
+	uint32_t	bitrate;
+	int		filter_mode;
+	uint32_t	filter;
+	uint32_t	mask;
+} can_twai_config;
+
 /*
  * Copy the received frame into the application queue.
  * Protocol processing is performed later by the CAN/OBD task.
@@ -167,7 +182,15 @@ can_twai_create(int mode, uint32_t bitrate)
 		.bit_timing = {
 			.bitrate = bitrate,
 		},
-		.fail_retry_cnt = 0,
+
+		/*
+		 * Retry until success or bus-off.
+		 *
+		 * We want to retry even on perfectly operating CAN bus,
+		 * since we may lost during bus arbitration phase.
+		 * This can happen with multiple master devices.
+		 */
+		.fail_retry_cnt = -1,
 		.tx_queue_depth = 1,
 		.intr_priority = 1,
 		.flags = {
@@ -320,6 +343,27 @@ can_twai_transmit(const can_frame_t *frame)
 	}
 
 	/*
+	 * Recover CAN from Bus-off state.
+	 * The recovery is asynchronous. Do not submit a new
+	 * frame until the controller has returned to operation.
+	 */
+	if (can_twai_recovering) {
+		twai_node_status_t status;
+
+		err = twai_node_get_info(can_twai_node, &status, NULL);
+		if (err != ESP_OK) {
+			return (EIO);
+		}
+
+		if (status.state == TWAI_ERROR_BUS_OFF) {
+			return (EBUSY);
+		}
+
+		can_twai_recovering = false;
+		ESP_LOGI("can", "TWAI bus-off recovery completed");
+	}
+
+	/*
 	 * This function and can_twai_tx_result() have a single caller:
 	 * the CAN/OBD task. Only the completion callback changes the
 	 * state asynchronously.
@@ -364,13 +408,37 @@ can_twai_transmit(const can_frame_t *frame)
 	atomic_store_explicit(&can_twai_tx_state, CAN_TWAI_TX_IDLE,
 	    memory_order_release);
 
+	/* Process errors */
 	switch (err) {
 	case ESP_ERR_TIMEOUT:
 		return (EBUSY);
+
 	case ESP_ERR_INVALID_ARG:
 		return (EINVAL);
+
 	case ESP_ERR_NOT_SUPPORTED:
 		return (ENOTSUP);
+
+	case ESP_ERR_INVALID_STATE:
+		/*
+		 * The controller is bus-off. The frame has not
+		 * been accepted, so no TX completion callback
+		 * will follow.
+		 */
+		ESP_LOGW("can", "TWAI bus-off, starting recovery");
+
+		err = twai_node_recover(can_twai_node);
+		if (err != ESP_OK) {
+			ESP_LOGE("can", "Cannot recover TWAI node: %s",
+			    esp_err_to_name(err));
+
+			return (EIO);
+		}
+
+		can_twai_recovering = true;
+
+		return (EIO);
+
 	default:
 		return (EIO);
 	}
@@ -422,8 +490,25 @@ can_twai_abort(void)
 		return (0);
 	}
 
+	/* There is a request to stop the CAN */
 	if (can_twai_stop_required) {
 		err = twai_node_disable(can_twai_node);
+
+		/*
+		 * ESP-IDF 6.1.1 also reports a bus-off controller
+		 * as already disabled. Verify its state before
+		 * proceeding with node deletion.
+		 */
+		if (err == ESP_ERR_INVALID_STATE) {
+			twai_node_status_t status;
+
+			if (twai_node_get_info(can_twai_node, &status,
+			    NULL) == ESP_OK &&
+			    status.state == TWAI_ERROR_BUS_OFF) {
+				err = ESP_OK;
+			}
+		}
+
 		if (err != ESP_OK) {
 			ESP_LOGE("can", "Cannot stop TWAI node: %s",
 			    esp_err_to_name(err));
@@ -443,6 +528,7 @@ can_twai_abort(void)
 	}
 
 	can_twai_node = NULL;
+	can_twai_recovering = false;
 
 	/* Discard frames belonging to the previous session. */
 	(void)xQueueReset(can_twai_rx_queue);
@@ -535,6 +621,13 @@ can_twai_configure(int mode, uint32_t bitrate, int filter_mode,
 		esp_rom_delay_us(20);
 	}
 
+	/* Save configuration for recovery after a TX timeout. */
+	can_twai_config.mode = mode;
+	can_twai_config.bitrate = bitrate;
+	can_twai_config.filter_mode = filter_mode;
+	can_twai_config.filter = filter;
+	can_twai_config.mask = mask;
+
 	return (0);
 
 fail:
@@ -618,21 +711,19 @@ can_twai_get_status(can_twai_status_t *status)
  *   EINVAL     Invalid frame pointer, identifier, data length,
  *              or nonpositive timeout.
  *   ENODEV     CAN node has not been created.
- *   EBUSY      Previous transmission is still pending, or the
- *              driver could not accept the new frame immediately.
- *   ENOTSUP    Transmission is not supported in the current mode,
- *              for example listen-only mode.
- *   ETIMEDOUT  Frame was accepted, but the completion wait expired.
- *   EIO        Transmission failed, a driver operation failed,
+ *   EBUSY      Previous transmission is still pending, bus-off
+ *              recovery is in progress, or the driver could not
+ *              accept the new frame immediately.
+ *   ENOTSUP    Transmission is not supported in the current mode.
+ *   ETIMEDOUT  Transmission timed out and the controller was
+ *              successfully reinitialized.
+ *   EIO        Transmission failed, controller recovery failed,
  *              or the completion state was inconsistent.
  *
- * A completion wait failure does not cancel the transmission,
- * stop the node, or release storage still used by the driver.
- * The frame may be transmitted after ETIMEDOUT is returned.
- *
- * Before submitting a new frame, the next call checks that the
- * previous transmission has finished, consumes and discards its
- * result, and releases its storage.
+ * If transmission is still pending when the timeout expires,
+ * replace the TWAI node using the last successful configuration.
+ * Pending RX frames are discarded. The original frame is not
+ * resubmitted by the application.
  *
  * Do not combine this interface with the asynchronous TX service.
  */
@@ -650,10 +741,7 @@ can_twai_send(const can_frame_t *frame, int timeout_ms)
 		return (ENODEV);
 	}
 
-	/*
-	 * A previous timeout leaves its frame reserved until completion.
-	 * Consume a late result before accepting a new transmission.
-	 */
+	/* Check for an outstanding transmission. */
 	result = can_twai_tx_result();
 	if (result == EAGAIN) {
 		return (EBUSY);
@@ -662,7 +750,7 @@ can_twai_send(const can_frame_t *frame, int timeout_ms)
 		return (EIO);
 	}
 
-	/* Discard a completion left by a previous timed-out request. */
+	/* Discard a stale completion notification. */
 	(void)xSemaphoreTake(can_twai_tx_done, 0);
 
 	result = can_twai_transmit(frame);
@@ -676,6 +764,34 @@ can_twai_send(const can_frame_t *frame, int timeout_ms)
 
 	/* The callback may have given the semaphore before we get here. */
 	if (xSemaphoreTake(can_twai_tx_done, ticks) != pdTRUE) {
+		/*
+		 * Transmission may have completed just as the
+		 * semaphore wait expired.
+		 */
+		result = can_twai_tx_result();
+		if (result == 0 || result == EIO) {
+			return (result);
+		}
+		if (result != EAGAIN) {
+			return (EIO);
+		}
+
+		/*
+		 * Stop hardware retransmissions and release the
+		 * pending TX buffer by replacing the controller.
+		 */
+		ESP_LOGW("can", "TX timeout, restarting TWAI node");
+
+		result = can_twai_configure(can_twai_config.mode,
+		    can_twai_config.bitrate,
+		    can_twai_config.filter_mode,
+		    can_twai_config.filter,
+		    can_twai_config.mask);
+
+		if (result != 0) {
+			return (EIO);
+		}
+
 		return (ETIMEDOUT);
 	}
 
