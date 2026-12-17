@@ -5,7 +5,7 @@
 #include "carmon_platform.h"
 
 static int core, gpio_level, call_order[32], calls, starts, stops;
-static int red_level, green_level, led_writes;
+static int red_level, green_level;
 static bool running, diag, enter_diag, leave_diag;
 static int64_t now_us;
 static alarm_cb_t alarm_callback;
@@ -19,7 +19,6 @@ int gpio_set_level(int pin, int level)
     case CARMON_GPIO_LED_GREEN: green_level = level; break;
     default: assert(0);
     }
-    ++led_writes;
     return 0;
 }
 int64_t esp_timer_get_time(void) { return now_us; }
@@ -33,9 +32,65 @@ esp_err_t gptimer_register_event_callbacks(gptimer_handle_t h, const gptimer_eve
 esp_err_t gptimer_enable(gptimer_handle_t h) { return 0; }
 esp_err_t gptimer_start(gptimer_handle_t h) { assert(!running); running = true; ++starts; return 0; }
 esp_err_t gptimer_stop(gptimer_handle_t h) { assert(running); running = false; ++stops; return 0; }
-static void tick(void)
-{ assert(running); now_us += 500; gptimer_alarm_event_data_t e = {0}; assert(!alarm_callback((void *)1, &e, NULL));
-  if (led_writes) { assert(red_level == 0); assert(green_level == !gpio_level); } }
+static void
+tick(void)
+{
+	gptimer_alarm_event_data_t e = {0};
+
+	assert(running);
+	now_us += 500;
+	assert(!alarm_callback((void *)1, &e, NULL));
+}
+
+/* Check both edges against active-low D1 and count flashes in three seconds. */
+static int
+check_blink(int red, int green)
+{
+	int flashes = 0;
+
+	for (int i = 0; i < RTL_TIME_MS2RTICKS(3000); i++) {
+		int previous = gpio_level;
+
+		calls = 0;
+		tick();
+		assert(red_level == (!gpio_level && red));
+		assert(green_level == (!gpio_level && green));
+		if (previous && !gpio_level)
+			flashes++;
+	}
+	assert(flashes > 1);
+	return (flashes);
+}
+
+static void
+test_heartbeat(void)
+{
+	int slow, fast;
+
+	rtl_hb_mode(HB_MODE_ON, 0, 0, HB_COLOR_RED);
+	tick();
+	assert(!gpio_level && red_level && !green_level);
+	rtl_hb_mode(HB_MODE_OFF, 0, 0, HB_COLOR_NONE);
+	tick();
+	assert(gpio_level && !red_level && !green_level);
+
+	rtl_hb_mode(HB_MODE_FIFTY_FIFTY, 500, 0, HB_COLOR_GREEN);
+	(void) check_blink(0, 1);
+
+	/* Both channels must flash together during DPF regeneration. */
+	rtl_hb_mode(HB_MODE_TICKS, 500, 1, HB_COLOR_YELLOW);
+	slow = check_blink(1, 1);
+	rtl_hb_mode(HB_MODE_TICKS, 125, 1, HB_COLOR_YELLOW);
+	fast = check_blink(1, 1);
+	assert(fast > slow);
+	rtl_hb_mode(HB_MODE_ON, 0, 0, HB_COLOR_YELLOW);
+	tick();
+	assert(!gpio_level && red_level && green_level);
+	rtl_hb_mode(HB_MODE_OFF, 0, 0, HB_COLOR_NONE);
+	tick();
+	assert(gpio_level && !red_level && !green_level);
+}
+
 static int first(void) { call_order[calls++] = 1; if (enter_diag) diag = true; return 0; }
 static int second(void) { call_order[calls++] = 2; if (leave_diag) diag = false; return 0; }
 static int third(void) { call_order[calls++] = 3; return 0; }
@@ -74,12 +129,7 @@ int main(void)
     enter_diag = false; leave_diag = false; calls = 0;
     tick();
     assert(calls == 3 && call_order[2] == 3);
-    rtl_hb_mode(HB_MODE_ON, 0, 0); tick(); assert(gpio_level == 0);
-    rtl_hb_mode(HB_MODE_OFF, 0, 0); tick(); assert(gpio_level == 1);
-    rtl_hb_mode(HB_MODE_FIFTY_FIFTY, 2, 0);
-    int previous_writes = led_writes;
-    for (int i = 0; i < 600; ++i) { calls = 0; tick(); }
-    assert(led_writes > previous_writes);
+    test_heartbeat();
     assert(rtl_suspend() == 0 && !running && stops == 1);
     assert(rtl_svc_handler_disable() == 0 && stops == 1);
     puts("RTL PASS: CPU affinity, 500-us alarm, pool exhaustion, timer expiry, service order/filtering and heartbeat");

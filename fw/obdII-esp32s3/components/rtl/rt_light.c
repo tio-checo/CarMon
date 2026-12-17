@@ -70,6 +70,8 @@ static int hb_level = 1;
 
 /* heartbeat LED blinking mode */
 static unsigned char hb_mode;
+/* Heartbeat LED color. */
+static unsigned char hb_color;
 /* heartbeat LED period */
 static int hb_period;
 /* number of flashes during HB_MODE_TICKS mode */  
@@ -121,16 +123,20 @@ rtl_timer_svc(void)
 }
 
 /*
- * Mirror active-low D1 onto the active-high green LED.
- * Keep the red LED off, including in warning modes.
+ * Drive active-low heartbeat LED D1 and the external
+ * active-high red/green LED using the selected color.
  */
 static void
 rtl_hb_set_level(int level)
 {
 	hb_level = level;
+
 	(void) gpio_set_level(CARMON_GPIO_HEARTBEAT, level);
-	(void) gpio_set_level(CARMON_GPIO_LED_RED, 0);
-	(void) gpio_set_level(CARMON_GPIO_LED_GREEN, !level);
+
+	(void) gpio_set_level(CARMON_GPIO_LED_RED,
+	    !level && (hb_color & HB_COLOR_RED));
+	(void) gpio_set_level(CARMON_GPIO_LED_GREEN,
+	    !level && (hb_color & HB_COLOR_GREEN));
 }
 
 /*
@@ -203,9 +209,10 @@ rtl_heartbeat_svc(void)
  * Configure heartbeat LED.
  */
 int
-rtl_hb_mode(int mode, int arg1, int arg2)
+rtl_hb_mode(int mode, int arg1, int arg2, int color)
 {
 	hb_mode = mode;
+	hb_color = color;
 
 	switch (mode) {
 	case HB_MODE_FIFTY_FIFTY:
@@ -389,7 +396,7 @@ rtl_init(void)
 	}
 
 	/* Initialize heartbeat LED */
-	rtl_hb_mode(HB_MODE_FIFTY_FIFTY, 500, 0);
+	rtl_hb_mode(HB_MODE_FIFTY_FIFTY, 500, 0, HB_COLOR_GREEN);
 
 	/* Initialize interrupt statistics */
 	rtl_istat[RTL_ISTAT_TIMER1].name = "GPTimer";

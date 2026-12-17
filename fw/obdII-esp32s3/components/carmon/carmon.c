@@ -422,16 +422,16 @@ cm_alarm_process(unsigned char *d, int ln)
 		/* Restore the alarm indication after an ECU outage. */
 		switch (warn_phase) {
 		case 1:
-			rtl_hb_mode(HB_MODE_OFF, 0, 0);
+			rtl_hb_mode(HB_MODE_OFF, 0, 0, HB_COLOR_NONE);
 			break;
 		case 2:
-			rtl_hb_mode(HB_MODE_TICKS, 500, 1);
+			rtl_hb_mode(HB_MODE_TICKS, 500, 1, HB_COLOR_YELLOW);
 			break;
 		case 3:
-			rtl_hb_mode(HB_MODE_TICKS, 125, 1);
+			rtl_hb_mode(HB_MODE_TICKS, 125, 1, HB_COLOR_YELLOW);
 			break;
 		case 4:
-			rtl_hb_mode(HB_MODE_ON, 0, 0);
+			rtl_hb_mode(HB_MODE_ON, 0, 0, HB_COLOR_YELLOW);
 			break;
 		}
 

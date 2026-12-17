@@ -371,7 +371,8 @@ obd_autoscan_task(void *arg)
 
 		/* Reapply while waiting if an older queued EGT changed LED. */
 		if (can_state != OBD_AUTOSCAN_CAN_NORMAL) {
-			rtl_hb_mode(HB_MODE_FIFTY_FIFTY, 500, 0);
+			rtl_hb_mode(HB_MODE_FIFTY_FIFTY, 500, 0,
+			    HB_COLOR_GREEN);
 		}
 
 		/*
@@ -427,7 +428,10 @@ obd_autoscan_task(void *arg)
 			    err == EBUSY) {
 				/* Indicate waiting for ECU as after startup. */
 				ecu_online = FALSE;
-				rtl_hb_mode(HB_MODE_FIFTY_FIFTY, 500, 0);
+
+				rtl_hb_mode(HB_MODE_FIFTY_FIFTY, 500, 0,
+				    HB_COLOR_GREEN);
+
 				ESP_LOGD("obd", "Autoscan PID %02X failed: %d",
 				    (unsigned int)pid, err);
 
@@ -471,7 +475,7 @@ obd_autoscan_task(void *arg)
 			 * Leave subsequent LED updates to the EGT alarm.
 			 */
 			if (!ecu_online) {
-				rtl_hb_mode(HB_MODE_OFF, 0, 0);
+				rtl_hb_mode(HB_MODE_OFF, 0, 0, HB_COLOR_NONE);
 				ecu_online = TRUE;
 			}
 
