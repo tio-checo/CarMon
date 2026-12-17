@@ -3,7 +3,8 @@
 A standalone application for a second ESP32-S3 CarMon board. It simulates
 one ECU and returns fixed values for all **21 PIDs** in the logger's known
 extended autoscan configuration. This also covers all 21 PIDs in the
-fallback `CM_AUTOSCAN_PIDG` list in `components/carmon/carmon.c`.
+fallback `CM_AUTOSCAN_PIDG` list in `components/carmon/include/carmon.h`.
+The simulated vehicle travels at 50 km/h with active DPF regeneration.
 It also simulates a stationary GPS receiver over K-line, using UTC obtained
 from an NTP server over Wi-Fi.
 
@@ -70,8 +71,9 @@ reservation to the UART driver.
 `ecu_sim_time_ready()` reports a synchronized clock, it sends one GPRMC
 and one GPGGA sentence per second, with a common UTC timestamp, XOR
 checksums and CR/LF termination. Position is fixed at 50 degrees 05.0000
-minutes north, 14 degrees 25.0000 minutes east. Speed is zero, matching
-OBD PID 0D; GGA reports a valid fix, eight satellites and 250 m altitude.
+minutes north, 14 degrees 25.0000 minutes east. GPS speed stays at zero
+even though OBD PID `0D` reports 50 km/h. GGA reports a valid fix, eight
+satellites and 250 m altitude.
 Coordinates can be changed through the `GPS_SIM_LATITUDE` and
 `GPS_SIM_LONGITUDE` definitions.
 
@@ -95,7 +97,7 @@ selected by the logger's `OBD_GET_MODE_FROM_PID()` macro.
 | `01` | `05` | 1 | Coolant temperature, 90 degrees Celsius |
 | `01` | `0B` | 1 | Intake manifold absolute pressure, 101 kPa |
 | `01` | `0C` | 2 | Engine speed, 1500 RPM |
-| `01` | `0D` | 1 | Vehicle speed, 0 km/h |
+| `01` | `0D` | 1 | Vehicle speed, 50 km/h |
 | `01` | `0F` | 1 | Intake air temperature, 25 degrees Celsius |
 | `01` | `10` | 2 | Mass air flow, 15 g/s |
 | `01` | `11` | 1 | Absolute throttle position, 20% |
@@ -108,9 +110,9 @@ selected by the logger's `OBD_GET_MODE_FROM_PID()` macro.
 | `01` | `42` | 2 | Control module voltage, 13.8 V |
 | `01` | `49` | 1 | Accelerator pedal position D, approximately 10% |
 | `01` | `4C` | 1 | Commanded throttle actuator, 20% |
-| `01` | `78` | 9 | EGT11-14: 200, 250, 300 and 350 degrees Celsius |
+| `01` | `78` | 9 | EGT11-14: 550, 600, 300 and 350 degrees Celsius |
 | `21` | `AD` | 29 | Injector feedback: -2, 0, +2 and +4 |
-| `21` | `DD` | 22 | DPF accumulation 40%, regeneration inactive |
+| `21` | `DD` | 22 | DPF accumulation 40%, regeneration active |
 | `21` | `EF` | 2 | DPF differential pressure, raw data `05 80` |
 
 Payload lengths follow the existing RAV4 log
@@ -131,6 +133,19 @@ All values are constant. No EEPROM configuration is needed on the simulator.
 The logger still selects its own autoscan groups from EEPROM or its fallback
 configuration. Arbitrary additional PIDs in a different EEPROM configuration
 are not automatically supported.
+
+## Checking DPF regeneration on the logger
+
+PID `DD` sets the regeneration flag and reports 40% accumulation. The
+logger refreshes the LCD on PID `AD`, so look for `R` in the first
+column on the next `AD` after `DD`. The displayed temperature is EGT11
+(550 degrees Celsius).
+
+The logger's green LED follows EGT12 (600 degrees Celsius) from PID
+`78`, independently of the regeneration flag. From a cold start, the
+first four readings leave the LED off, then make it blink slowly, blink
+quickly and finally stay on. The simulator holds these values constant
+and does not simulate the end of regeneration.
 
 ## Example exchanges
 

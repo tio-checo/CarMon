@@ -62,19 +62,20 @@ static const ecu_sim_pid_t ecu_sim_pids[] = {
 	/*
 	 * Four supported sensors, followed by four temperatures.
 	 * Raw temperature = (degrees Celsius + 40) * 10.
+	 * Simulate active DPF regeneration.
 	 */
 	{ OBD_PID_EGT1, 9, {
 	    0x0f,
-	    0x09, 0x60,		/* EGT11: 200 degrees Celsius. */
-	    0x0b, 0x54,		/* EGT12: 250 degrees Celsius. */
+	    0x17, 0x0c,		/* EGT11: 550 degrees Celsius. */
+	    0x19, 0x00,		/* EGT12: 600 degrees Celsius. */
 	    0x0d, 0x48,		/* EGT13: 300 degrees Celsius. */
-	    0x0f, 0x3c }		/* EGT14: 350 degrees Celsius. */
+	    0x0f, 0x3c }	/* EGT14: 350 degrees Celsius. */
 	},
 	/* Toyota injector feedback: -2, 0, +2 and +4 at data offsets 17-20. */
 	{ OBD_PID_INJFB, 29, {
 	    [17] = 0x3e, [18] = 0x40, [19] = 0x42, [20] = 0x44 } },
-	/* Toyota DPF: regeneration inactive (offset 9), accumulation 40%. */
-	{ OBD_PID_DPFAR, 22, { [9] = 0x00, [21] = 0x14 } },
+	/* Toyota DPF: regeneration active, accumulation 40%. */
+	{ OBD_PID_DPFAR, 22, { [9] = 0x02, [21] = 0x14 } },
 	/* Toyota DPF differential pressure, raw big-endian sensor value. */
 	{ OBD_PID_DPFDP, 2, { 0x05, 0x80 } },
 };

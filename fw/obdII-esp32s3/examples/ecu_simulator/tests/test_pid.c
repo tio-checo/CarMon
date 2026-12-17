@@ -21,6 +21,7 @@ main(void)
 		1, 1, 1, 1, 1, 2,
 		1, 1, 1, 9, 29, 22
 	};
+	const int egt[] = { 550, 600, 300, 350 };
 	uint8_t request[3], response[ECU_SIM_RESPONSE_MAX + 1];
 	uint8_t unchanged[sizeof (response)];
 	int length;
@@ -42,6 +43,9 @@ main(void)
 		case OBD_PID_RPM:
 			assert(OBD_GET_RPM_VALUE(response + 2) == 1500);
 			break;
+		case OBD_PID_SPEED:
+			assert(OBD_GET_SPEED_VALUE(response + 2) == 50);
+			break;
 		case OBD_PID_WATER:
 			assert(OBD_GET_WATER_VALUE(response + 2) == 90);
 			break;
@@ -55,7 +59,7 @@ main(void)
 			assert(response[2] == 0x0f);
 			for (int n = 1; n <= 4; n++) {
 				assert(OBD_GET_EGT_VALUE(response + 3, n) ==
-				    150 + 50 * n);
+				    egt[n - 1]);
 			}
 			break;
 		case OBD_PID_INJFB:
@@ -66,7 +70,7 @@ main(void)
 			break;
 		case OBD_PID_DPFAR:
 			assert(OBD_GET_DPFAR_VALUE(response + 2) == 40);
-			assert(!OBD_GET_DPF_REJUV_STS(response + 2));
+			assert(OBD_GET_DPF_REJUV_STS(response + 2));
 			break;
 		}
 
