@@ -104,6 +104,9 @@ static BOOL obd_can_frame_received;
 static int (*obd_send)(unsigned char *data, int ln);
 static int (*obd_recv)(unsigned char **data, int *ln);
 
+/* ECU responds to PID requests. */
+static _Atomic(BOOL) ecu_online = FALSE;
+
 /*
  * Definition of PID groups utilized in autoscan mode.
  */
@@ -283,9 +286,6 @@ obd_autoscan_task(void *arg)
 	unsigned char *sr_pv;
 	int sr_ln;
 
-	/* Clear the waiting indication only on the first valid PID. */
-	BOOL ecu_online = FALSE;
-
 	/* Local states */
 	enum {
 		OBD_AUTOSCAN_CAN_NORMAL,	/* Reading PIDs from ECU */
@@ -356,6 +356,7 @@ obd_autoscan_task(void *arg)
 			}
 
 			/* Hand back CAN after the reconfiguration attempt. */
+			ecu_online = FALSE;
 			obd_autoscan_state = OBD_AUTOSCAN_IDLE;
 			continue;
 		}
@@ -1508,6 +1509,15 @@ obd_conf(char *data, int ln)
 }
 
 /* global functions */
+
+/*
+ * Return TRUE if ECU responds to PID requests.
+ */
+BOOL
+obd_ecu_online(void)
+{
+	return (ecu_online);
+}
 
 /*
  * Enable autoscan mode.

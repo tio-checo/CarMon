@@ -68,8 +68,10 @@ port_task(void *arg)
 			/* Handle data received from GPS */
 			gps_main_svc();
 
-			/* Refresh the LCD terminal from task context. */
-			(void)lcdterm_svc();
+			/* Refresh the LCD terminal only while ECU is online. */
+			if (obd_ecu_online()) {
+				(void)lcdterm_svc();
+			}
 
 			/* Flush queued DLFS sectors from task context. */
 			dlfs_flush_ul_svc();

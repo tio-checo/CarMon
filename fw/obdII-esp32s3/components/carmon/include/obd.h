@@ -260,6 +260,9 @@ typedef struct {
 	unsigned char	data[OBD_ECU_PACKET_MAXLN];
 } obd_autoscan_sample_t;
 
+/* Return TRUE if ECU responds to PID requests. */
+extern BOOL obd_ecu_online(void);
+
 /* Receive one queued sample from port_task() without waiting. */
 extern BOOL obd_autoscan_get_sample(obd_autoscan_sample_t *);
 
