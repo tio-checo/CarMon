@@ -76,7 +76,10 @@ port_task(void *arg)
 			/* Flush queued DLFS sectors from task context. */
 			dlfs_flush_ul_svc();
 
-			/* Read upload data after servicing pending SD writes. */
+			/*
+			 * Read data for upload after servicing
+			 * pending SD writes.
+			 */
 			log_upload_svc();
 
 			/* If in autonomous mode, do not touch CAN */
