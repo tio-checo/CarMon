@@ -176,8 +176,8 @@ bitmaps, freeze frames and DTC services are not implemented.
 
 ## Startup and limitations
 
-Startup prints `Ready: CAN 500 kbit/s, RPM=1500`. Each supported request
-produces an `RX` log, followed by a `TX` log on successful completion.
+Startup prints `Ready: CAN 500 kbit/s, RPM=1500`. Per-request `RX` and
+`TX` logs are disabled in `ecu_sim_process_request()`.
 Errors are printed on the USB console. Active-low heartbeat LED D1 (GPIO9)
 blinks for 500 ms on / 500 ms off using an independent ESP timer.
 

@@ -79,10 +79,11 @@ ecu_sim_process_request(const uint8_t *request, int ln)
 	    sizeof (response));
 	if (response_ln == 0)
 		return;
-
+#if 0
 	ESP_LOGI("ecu_sim", "RX %03x: mode=%02x, PID=%02x",
 	    (unsigned int)ECU_SIM_FUNCTIONAL_SID,
 	    (unsigned int)request[0], (unsigned int)request[1]);
+#endif
 
 	/* ISO-TP adds PCI, padding and segmentation when needed. */
 	err = can_isotp_send(&ecu_sim_response_addr, response,
@@ -93,9 +94,11 @@ ecu_sim_process_request(const uint8_t *request, int ln)
 		return;
 	}
 
+#if 0
 	ESP_LOGI("ecu_sim", "TX %03x: PID=%02x, payload=%d bytes",
 	    (unsigned int)ECU_SIM_RESPONSE_SID,
 	    (unsigned int)request[1], response_ln);
+#endif
 }
 
 /*

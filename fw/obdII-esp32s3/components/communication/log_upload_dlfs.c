@@ -51,7 +51,7 @@ log_upload_read_step(size_t *remaining, bool refresh)
 	static uint64_t capacity, inode_sec, data_sec, check_sec;
 	static uint64_t read_offset, next_sec;
 	uint64_t block, sec, next_inode;
-	size_t pos, used, count, i, preview, blocks;
+	size_t pos, used, count, i, blocks;
 	int err = 0;
 
 	if (refresh) {
@@ -299,12 +299,13 @@ done:
 	    ", ctime=%" PRIu64 ", offset=%" PRIu64
 	    ", bytes=%u, records=%u", progress.inode, batch->ctime,
 	    progress.offset, (unsigned int)complete, (unsigned int)records);
-
+#if 0
 	/* Keep the console preview short while PID collection is running. */
-	preview = complete < LOG_UPLOAD_PREVIEW_SIZE ? complete :
+	size_t preview = complete < LOG_UPLOAD_PREVIEW_SIZE ? complete :
 	    LOG_UPLOAD_PREVIEW_SIZE;
 	ESP_LOGI(log_upload_tag, "CSV preview (first %u bytes):\n%.*s",
 	    (unsigned int)preview, (int)preview, batch->data);
+#endif /* 0 */
 out:
 	if (err != 0) {
 		ESP_LOGW(log_upload_tag, "DLFS batch failed: inode=%" PRIu32
