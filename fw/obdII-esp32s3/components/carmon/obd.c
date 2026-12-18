@@ -15,6 +15,7 @@
 #include "ee24.h"
 #include "helpers.h"
 #include "mon.h"
+#include "pic_core.h"
 
 #ifdef KWP2K_MODULE
 #include "kwp2k.h"
@@ -480,9 +481,13 @@ obd_autoscan_task(void *arg)
 				ecu_online = TRUE;
 			}
 
-			/* Valid PID received from ECU, process it */
-			/* Timestamp the complete response before queuing it. */
-			(void)get_curr_hrtime(&sample.received_at);
+			/*
+			 * Timestamp the complete response before queuing it.
+			 * Remember whether the system clock was valid
+			 * when the response was received.
+			 */
+			sample.time_valid = pcore_time_valid() &&
+			    get_curr_hrtime(&sample.received_at) == 0;
 
 			/* Keep sampling even when port_task() falls behind. */
 			if (xQueueSend(obd_autoscan_sample_queue, &sample,
@@ -654,7 +659,8 @@ obd_ecu_get_pid(int mode, int pid, unsigned char **d, int *ln)
 		 * Pass PID number as well.
 		 */
 		if (!OBD_IS_FREEZE_FRAME) {
-			cm_obd_pid_callback(obd_data + 1, obd_ln - 1, NULL);
+			cm_obd_pid_callback(obd_data + 1, obd_ln - 1, NULL,
+			    pcore_time_valid());
 		}
 
 		return 0;

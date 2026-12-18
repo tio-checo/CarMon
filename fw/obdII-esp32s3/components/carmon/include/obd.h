@@ -256,6 +256,7 @@ typedef struct _obd_pid_groups_t {
 /* Complete ISO-TP response and its UTC reception time. */
 typedef struct {
 	struct timeval	received_at;
+	BOOL		time_valid;
 	int		len;
 	unsigned char	data[OBD_ECU_PACKET_MAXLN];
 } obd_autoscan_sample_t;

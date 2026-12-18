@@ -20,11 +20,15 @@
 #include "pic_core.h"
 #include "utils.h"
 #include "gps.h"
+#include "pcf8563.h"
 
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
+
+#include "esp_log.h"
 
 /* local constants */
 /* NMEA1083 definitions */
@@ -116,66 +120,82 @@ gps_get_nmea_field(char *s, int n)
 }
 
 /*
- * Updates HW clock from GPS data.
- * Done only once after GPS provides valid data.
+ * If system clock has not been initialized yet,
+ * update it from the first valid RMC record.
+ * Synchronize the external RTC independently of the system clock.
  */
 static void
 gps_update_rtc(char *s)
 {
-	char td[14 + 1];
-
-	if (gps_rtc_updated) {
-		return;
-	}
-
-	/* time */
 	char *t = gps_get_nmea_field(s, 1);
-	/* status */
-	char *sts= gps_get_nmea_field(s, 2);
-	/* date */
+	char *sts = gps_get_nmea_field(s, 2);
 	char *d = gps_get_nmea_field(s, 9);
+	struct tm utc = { 0 }, check;
+	struct timeval tv = { 0 };
+	char *p;
+	long scale;
 
-	/* Check if the sentence contains valid data. */
-	if (sts == NULL || sts[0] != 'A' ||
-	    t == NULL || d == NULL) {
+	/* Initialize RTC only once */
+	if (gps_rtc_updated && pcore_time_valid()) {
 		return;
 	}
 
+	if (sts == NULL || sts[0] != 'A' || sts[1] != ',' ||
+	    t == NULL || d == NULL || strspn(t, "0123456789") != 6 ||
+	    strspn(d, "0123456789") != 6 ||
+	    (d[6] != ',' && d[6] != '*')) {
+		return;
+	}
+
+	/* Convert the optional fractional seconds to microseconds. */
+	p = t + 6;
+	if (*p == '.') {
+		p++;
+		if (*p < '0' || *p > '9')
+			return;
+
+		scale = 100000;
+		while (*p >= '0' && *p <= '9') {
+			tv.tv_usec += (*p++ - '0') * scale;
+			scale /= 10;
+		}
+	}
+	if (*p != ',') {
+		return;
+	}
+
+	/* RMC supplies DDMMYY and HHMMSS in UTC. */
+	utc.tm_year = 100 + (int)dec2ulong(d + 4, 2);
+	utc.tm_mon = (int)dec2ulong(d + 2, 2) - 1;
+	utc.tm_mday = dec2ulong(d, 2);
+	utc.tm_hour = dec2ulong(t, 2);
+	utc.tm_min = dec2ulong(t + 2, 2);
+	utc.tm_sec = dec2ulong(t + 4, 2);
+
 	/*
-	 * Convert GPS data to the format expected by pcore_settime():
-	 *             YYYYMMDDHHMMSS
+	 * TZ is UTC0. Reject dates normalized by mktime()
+	 * and dates before January 1, 2024.
 	 */
-	/* Year */
-	td[0] = '2'; td[1] = '0';
-	td[2] = d[4]; td[3] = d[5];
+	check = utc;
+	tv.tv_sec = mktime(&check);
+	if (tv.tv_sec < 1704067200LL || check.tm_year != utc.tm_year ||
+	    check.tm_mon != utc.tm_mon || check.tm_mday != utc.tm_mday ||
+	    check.tm_hour != utc.tm_hour || check.tm_min != utc.tm_min ||
+	    check.tm_sec != utc.tm_sec) {
+		return;
+	}
 
-	/* Month */
-	td[4] = d[2]; td[5] = d[3];
+	/* Initialize the system clock only once. */
+	if (!pcore_time_valid() && pcore_time_set_initial(&tv) == 0) {
+		ESP_LOGI("gps", "System time initialized from GPS (UTC)");
+	}
 
-	/* Day */
-	td[6] = d[0]; td[7] = d[1];
-
-	/* Time */
-	td[8] = t[0]; td[9] = t[1];
-	td[10] = t[2]; td[11] = t[3];
-	td[12] = t[4]; td[13] = t[5];
-
-	/* null terminator */
-	td[14] = '\0';
-
-	/*
-	 * Update HW clock.
-	 * Leave SW clock untouched, since at this point
-	 * it is already likely used to generate timestamps
-	 * for log records.
-	 * Drop string NULL-terminator, since this is what
-	 * pcore_settime() expects.
-	 */
-	if (pcore_settime(td, sizeof (td) - 1, TRUE, FALSE) == 0) {
+	/* Synchronize the external RTC once after power-up. */
+	if (!gps_rtc_updated && pcf8563_settime(&check) == 0) {
 		gps_rtc_updated = TRUE;
 	}
 }
-		
+
 /*
  * GPS receive service routine
  */

@@ -1,11 +1,3 @@
-#include <stdlib.h>
-#include <string.h>
-#include "esp_log.h"
-#include "esp_timer.h"
-#include "carmon_platform.h"
-
-/* Owned here on ESP32-S3; the PIC32 monitor previously supplied this symbol. */
-long pcore_gettime_time;
 /*********************************************************************
  *
  * Support for PIC core functions.
@@ -13,10 +5,16 @@ long pcore_gettime_time;
  *********************************************************************/
 
 #include <errno.h>
+#include <stdatomic.h>
+#include <stdlib.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/time.h>
 #include <time.h>
 
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "carmon_platform.h"
 
 #include "master_comm.h"
 
@@ -48,6 +46,11 @@ long pcore_gettime_time;
 #define PCORE_I2C_BUF_SIZE	256
 #endif
 
+/* global variables */
+
+/* Owned here on ESP32-S3; the PIC32 monitor previously supplied this symbol. */
+long pcore_gettime_time;
+
 /* local variables */
 /* communication module */
 /* structure holding ACK/NAK response to master */
@@ -59,8 +62,9 @@ static BOOL fl_send_ack_nak;
 static mcom_response_t pcore_resp_data;
 /* If set to TRUE, send response containing data to master */
 static BOOL fl_send_data;
-/* real time initialized */
-static BOOL pcore_time_initialized = FALSE;
+
+/* System clock has been initialized. */
+static _Atomic(BOOL) pcore_time_initialized = FALSE;
 
 #ifdef I2CHAL_MODULE
 /* I2C message */
@@ -96,8 +100,6 @@ pcore_time_init(void)
 	time_t t;
 	int err;
 
-	pcore_time_initialized = FALSE;
-
 	/* mktime() uses the process timezone. Keep it explicitly UTC. */
 	if (setenv("TZ", "UTC0", 1) != 0)
 		return (errno);
@@ -107,7 +109,7 @@ pcore_time_init(void)
 	if (err != 0)
 		return (err);
 
-	if (rtc_tm.tm_year < 100 || rtc_tm.tm_year > 199)
+	if (rtc_tm.tm_year < 124 || rtc_tm.tm_year > 199)
 		return (EINVAL);
 
 	/* Reject dates which mktime() would silently normalize. */
@@ -125,11 +127,8 @@ pcore_time_init(void)
 		return (EINVAL);
 
 	tv.tv_sec = t;
-	if (settimeofday(&tv, NULL) != 0)
-		return (errno);
 
-	pcore_time_initialized = TRUE;
-	return (0);
+	return (pcore_time_set_initial(&tv));
 }
 #endif
 
@@ -764,4 +763,37 @@ BOOL
 pcore_time_valid(void)
 {
 	return (pcore_time_initialized);
+}
+
+/*
+ * Initialize the system clock from an external UTC time source.
+ * Do not change the system clock once it has been initialized.
+ * Called from port_task() only.
+ *
+ * Returns:
+ *       0 - system clock initialized
+ *  EINVAL - invalid timestamp
+ * EALREADY - system clock already initialized
+ *    EIO - system clock update failed
+ */
+int
+pcore_time_set_initial(const struct timeval *tv)
+{
+	/* Preserve timestamps of an already running log. */
+	if (pcore_time_initialized) {
+		return (EALREADY);
+	}
+
+	if (tv == NULL || tv->tv_sec <= 0 ||
+	    tv->tv_usec < 0 || tv->tv_usec >= 1000000) {
+		return (EINVAL);
+	}
+
+	if (settimeofday(tv, NULL) != 0) {
+		return (EIO);
+	}
+
+	pcore_time_initialized = TRUE;
+
+	return (0);
 }

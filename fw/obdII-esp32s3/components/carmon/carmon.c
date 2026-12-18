@@ -705,7 +705,7 @@ cm_process_autoscan_samples(void)
 	while (obd_autoscan_get_sample(&sample)) {
 		/* Skip the positive-response service byte. */
 		cm_obd_pid_callback(sample.data + 1, sample.len - 1,
-		    &sample.received_at);
+		    &sample.received_at, sample.time_valid);
 	}
 }
 
@@ -1289,9 +1289,11 @@ cm_get_mode(void)
 /*
  * Process current PID in port_task(). The timestamp of a queued
  * sample is the time when the complete response was received.
+ * Samples received before clock initialization are not logged.
  */
 void
-cm_obd_pid_callback(unsigned char *d, int ln, const struct timeval *received_at)
+cm_obd_pid_callback(unsigned char *d, int ln,
+    const struct timeval *received_at, BOOL time_valid)
 {
 	static BOOL bt_suspended = FALSE;
 
@@ -1311,8 +1313,11 @@ cm_obd_pid_callback(unsigned char *d, int ln, const struct timeval *received_at)
 		bt_suspend();
 	}
 
-	/* Log PID only when autonomous logging is enabled. */
-	if (cm_log_enabled()) {
+	/*
+	 * Log only samples received after clock initialization.
+	 * Older samples may still be waiting in the queue.
+	 */
+	if (time_valid && cm_log_enabled()) {
 		if (received_at == NULL) {
 			ts = pcore_gettime();
 		} else {

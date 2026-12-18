@@ -7,6 +7,8 @@
 #ifndef __PIC_CORE_H
 #define __PIC_CORE_H
 
+#include <sys/time.h>
+
 #include "GenericTypeDefs.h"
 
 /* constants */
@@ -45,6 +47,18 @@ extern char *pcore_gettime(void);
 
 /* Return TRUE if the system clock has been initialized. */
 extern BOOL pcore_time_valid(void);
+
+/*
+ * Initialize the system clock from an external UTC time source.
+ * Called from port_task() only.
+ *
+ * Returns:
+ *        0 - system clock initialized
+ *   EINVAL - invalid timestamp
+ * EALREADY - system clock already initialized
+ *      EIO - system clock update failed
+ */
+extern int pcore_time_set_initial(const struct timeval *);
 
 /*
  * Sets date and time. Validates provided data.

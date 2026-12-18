@@ -18,6 +18,7 @@
 #include "pic_core.h"
 #include "rt_light.h"
 #include "network.h"
+#include "ntp.h"
 
 /* Port task */
 static void
@@ -60,6 +61,9 @@ port_task(void *arg)
 		 */
 		mcom_svc();
 		pcore_svc();
+
+		/* Initialize system time from NTP if necessary. */
+		ntp_svc();
 
 		if (!mon_is_diag_mode()) {
 			/* Handle CarMon operating-mode transitions. */

@@ -102,9 +102,10 @@ extern int cm_process_query(char *, int);
 /*
  * Process a PID and its raw data. If received_at is NULL,
  * use the current time for logging.
+ * Samples received before clock initialization are not logged.
  */
 extern void cm_obd_pid_callback(unsigned char *, int,
-    const struct timeval *);
+    const struct timeval *, BOOL);
 
 /* Processes NMEA sentences received from GPS. */
 extern void cm_gps_callback(char *);
