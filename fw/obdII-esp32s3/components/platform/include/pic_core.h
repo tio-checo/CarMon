@@ -43,8 +43,8 @@ extern int pcore_process_query(char *, int);
 /* Reads date and time. Returns pointer to resulting string. */
 extern char *pcore_gettime(void);
 
-/* Returns TRUE if core services are up and running; FALSE otherwise. */
-extern BOOL pcore_svc_online(void);
+/* Return TRUE if the system clock has been initialized. */
+extern BOOL pcore_time_valid(void);
 
 /*
  * Sets date and time. Validates provided data.

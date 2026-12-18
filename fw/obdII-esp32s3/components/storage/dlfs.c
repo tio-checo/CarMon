@@ -791,7 +791,7 @@ dlfs_write(int fildes, const void *buf, size_t nbyte)
  *   0       Pending data successfully written.
  *   EBADF   Unsupported descriptor or no log opened.
  *   ENODEV  Storage not available.
- *   EAGAIN  Core services are not ready.
+ *   EAGAIN  System time has not been initialized.
  *   EIO     A sector write failed.
  */
 int
@@ -813,8 +813,8 @@ dlfs_sync(int fildes)
 		return (EBADF);
 	}
 
-	/* The upper layer does not flush before core initialization. */
-	if (!pcore_svc_online()) {
+	/* Wait until the system clock has been initialized. */
+	if (!pcore_time_valid()) {
 		return (EAGAIN);
 	}
 
@@ -862,8 +862,8 @@ dlfs_flush_ul_svc(void)
 {
 	int cbi;
 
-	/* Wait until core services are initialized. */
-	if (!pcore_svc_online()) {
+	/* Wait until the system clock has been initialized. */
+	if (!pcore_time_valid()) {
 		return;
 	}
 

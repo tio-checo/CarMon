@@ -69,7 +69,6 @@ typedef enum _cm_conf_state_t {
 /* States in 'Autonomous' mode */
 typedef enum _cm_auto_state_t {
 	CM_AUTO_ST_IDLE,
-	CM_AUTO_ST_WAIT4CORESVC,
 	CM_AUTO_ST_INIT,
 	CM_AUTO_ST_RUNNING,
 	CM_AUTO_ST_WAIT4IDLE
@@ -723,25 +722,6 @@ cm_autonomous_svc(void)
 	case CM_AUTO_ST_IDLE:
 		break;
 
-	/* Wait until core services are up and running */
-	case CM_AUTO_ST_WAIT4CORESVC:
-		/*
-		 * Allow interactive operation even when core services
-		 * cannot become ready.
-		 */
-		if (cm_mode_change_requested()) {
-			cm_finish_mode_change();
-			break;
-		}
-
-		if (!pcore_svc_online()) {
-			break;
-		}
-
-		cm_auto_st = CM_AUTO_ST_INIT;
-
-		break;
-
 	/*
 	 * Prepare the device for working in autonomous mode.
 	 * Switch to 'assisted mode' in case initialization fails.
@@ -794,6 +774,13 @@ cm_autonomous_svc(void)
 	case CM_AUTO_ST_INIT: {
 		int pidg_ln;
 		unsigned char *pidg_pv;
+
+		/* Handle a pending mode change before starting autoscan. */
+		if (cm_mode_change_requested()) {
+			cm_finish_mode_change();
+
+			break;
+		}
 
 		/* Re-load nv state from EEPROM. */
 		if (ee24_nv_state_valid()) {
@@ -1143,12 +1130,14 @@ cm_log_dlfs_kstat(void)
 }
 
 /*
- * Log records are created only in autonomous mode.
+ * Log records are created only in autonomous mode,
+ * when storage is available and system time is valid.
  */
 static BOOL
 cm_log_enabled(void)
 {
-	return (cm_log_available && cm_mode == CM_MODE_AUTONOMOUS);
+	return (cm_log_available && pcore_time_valid() &&
+	    cm_mode == CM_MODE_AUTONOMOUS);
 }
 
 /* public functions */
@@ -1283,7 +1272,7 @@ cm_log_init(void)
 int
 cm_log_sync(void)
 {
-	if (!cm_log_available) {
+	if (!cm_log_available || !pcore_time_valid()) {
 		return (0);
 	}
 
@@ -1382,7 +1371,7 @@ cm_init(void)
 
 	/* Enter 'autonomous mode' after power up. */
 	cm_conf_st = CM_CONF_ST_INIT;
-	cm_auto_st = CM_AUTO_ST_WAIT4CORESVC;
+	cm_auto_st = CM_AUTO_ST_INIT;
 	cm_assist_st = CM_ASSIST_ST_INIT;
 	cm_next_mode_send_ack = FALSE;
 	cm_mode = cm_next_mode = CM_MODE_AUTONOMOUS;

@@ -758,16 +758,10 @@ pcore_gettime(void)
 }
 
 /*
- * Returns TRUE if core services are up and running; FALSE otherwise.
+ * Return TRUE if the system clock has been initialized.
  */
 BOOL
-pcore_svc_online(void)
+pcore_time_valid(void)
 {
-#ifdef EE24_MODULE
-	/* Both time as well as EEPROM parameters must be initialized. */
-	return (pcore_time_initialized && ee24_initialized());
-#else
-	/* Time service must be initialized. */
 	return (pcore_time_initialized);
-#endif
 }
