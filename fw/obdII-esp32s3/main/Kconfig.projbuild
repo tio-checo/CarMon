@@ -2,7 +2,7 @@ menu "CarMon network"
 
     config CARMON_WIFI_SSID
         string "Wi-Fi station SSID"
-        default "UPC5254179"
+        default "Jan - iPhone"
         help
             Router or hotspot to connect to automatically after each reset.
             The SSID must contain 1 to 32 bytes.
@@ -15,6 +15,19 @@ menu "CarMon network"
             value leaves networking stopped and prints a configuration error.
             This value is stored in sdkconfig and compiled into the firmware.
             The Wi-Fi driver does not save another copy in NVS.
+
+    config CARMON_WIFI_BACKUP_SSID
+        string "Backup Wi-Fi SSID"
+        default "UPC5254179"
+        help
+            Leave empty to use only the primary network.
+
+    config CARMON_WIFI_BACKUP_PASSWORD
+        string "Backup Wi-Fi password"
+        default ""
+        help
+            Passphrase of 8 to 63 bytes. Like the primary password,
+            this is stored in sdkconfig and compiled into the firmware.
 
     config CARMON_TCP_PORT
         int "TCP server port"

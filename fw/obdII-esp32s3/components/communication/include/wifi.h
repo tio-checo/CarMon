@@ -20,6 +20,14 @@
 extern esp_err_t wifi_init(const char *, const char *);
 
 /*
+ * As above, with an optional backup SSID and password.
+ * A NULL or empty backup SSID selects single-network operation.
+ * An invalid backup profile is ignored with a warning.
+ */
+extern esp_err_t wifi_init_backup(const char *, const char *,
+    const char *, const char *);
+
+/*
  * Start a WPA2 access point (192.168.4.1), without saving credentials to NVS.
  * SSID must contain 1 to 32 bytes; password 8 to 63 bytes.
  * Call once from a task, as an alternative to wifi_init().

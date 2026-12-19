@@ -35,13 +35,17 @@ network_task(void *arg)
 
 	(void)arg;
 
-	err = wifi_init(CONFIG_CARMON_WIFI_SSID, CONFIG_CARMON_WIFI_PASSWORD);
+	err = wifi_init_backup(
+	    CONFIG_CARMON_WIFI_SSID, CONFIG_CARMON_WIFI_PASSWORD,
+	    CONFIG_CARMON_WIFI_BACKUP_SSID, CONFIG_CARMON_WIFI_BACKUP_PASSWORD);
 	if (err == ESP_ERR_INVALID_ARG) {
-		ESP_LOGE(network_tag, "Set WiFi SSID (1-32 bytes) and password "
-		    "(8-63 bytes) in idf.py menuconfig -> CarMon network");
+		ESP_LOGE(network_tag, "Check Wi-Fi SSIDs and passwords "
+		    "in idf.py menuconfig -> CarMon network");
 	}
+
 	if (err != ESP_OK)
 		goto fail;
+
 	err = tcp_server_init(CONFIG_CARMON_TCP_PORT);
 	if (err != ESP_OK)
 		goto fail;

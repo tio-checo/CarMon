@@ -30,6 +30,7 @@
 				    WIFI_EV_GOT_IP | WIFI_EV_LOST_IP)
 #define WIFI_RETRY_US		2000000LL
 #define WIFI_CONNECT_TIMEOUT_US	30000000LL
+#define	WIFI_ROUND_RETRY_US	5000000LL
 
 /* local variables */
 static const char *wifi_tag = "carmon_wifi";
@@ -39,6 +40,8 @@ static esp_netif_t *wifi_access_point;
 static atomic_bool wifi_connected;
 static atomic_uint_least32_t wifi_generation;
 static atomic_uint wifi_disconnect_reason;
+static wifi_config_t wifi_networks[2];
+static bool wifi_has_backup;
 
 /* local functions */
 
@@ -72,6 +75,64 @@ wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 }
 
 /*
+ * Keep a copy of each station profile for subsequent connection attempts.
+ */
+static esp_err_t
+wifi_profile_init(wifi_config_t *config, const char *ssid,
+    const char *password)
+{
+	size_t ssid_len, password_len;
+
+	if (ssid == NULL || password == NULL)
+		return (ESP_ERR_INVALID_ARG);
+
+	ssid_len = strlen(ssid);
+	password_len = strlen(password);
+	if (ssid_len == 0 || ssid_len > sizeof (config->sta.ssid) ||
+	    password_len < 8 || password_len > 63)
+		return (ESP_ERR_INVALID_ARG);
+
+	memset(config, 0, sizeof (*config));
+	memcpy(config->sta.ssid, ssid, ssid_len);
+	memcpy(config->sta.password, password, password_len);
+	config->sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+
+	return (ESP_OK);
+}
+
+/*
+ * Consume the disconnect requested by wifi_task so the same failure
+ * does not advance the profile twice. Only this task waits for it.
+ */
+static void
+wifi_disconnect(void)
+{
+	if (esp_wifi_disconnect() == ESP_OK) {
+		(void)xEventGroupWaitBits(wifi_events, WIFI_EV_DISCONNECTED,
+		    pdTRUE, pdFALSE, pdMS_TO_TICKS(2000));
+	}
+}
+
+/*
+ * Try the backup immediately. Pause after both networks have failed.
+ * Preserve the original retry interval for a single network.
+ */
+static int64_t
+wifi_retry(unsigned int *network)
+{
+	if (!wifi_has_backup)
+		return (esp_timer_get_time() + WIFI_RETRY_US);
+
+	if (*network == 0) {
+		*network = 1;
+		return (0);
+	}
+
+	*network = 0;
+	return (esp_timer_get_time() + WIFI_ROUND_RETRY_US);
+}
+
+/*
  * Keep retrying after a disconnect. Limit each attempt, including DHCP,
  * so an associated station without an address cannot remain stuck forever.
  */
@@ -80,6 +141,9 @@ wifi_task(void *arg)
 {
 	int64_t next_connect = 0;
 	int64_t connect_deadline = 0;
+	unsigned int network = 0;
+	unsigned int configured = 0;
+	bool online = false;
 
 	(void)arg;
 
@@ -92,25 +156,12 @@ wifi_task(void *arg)
 		    pdFALSE, pdMS_TO_TICKS(1000));
 		now = esp_timer_get_time();
 
-		if (events & WIFI_EV_DISCONNECTED) {
-			ESP_LOGW(wifi_tag, "Disconnected, reason=%u; retrying",
-			    (unsigned int)atomic_load(&wifi_disconnect_reason));
-			connect_deadline = 0;
-			next_connect = now + WIFI_RETRY_US;
-		}
-
-		if ((events & WIFI_EV_LOST_IP) && !wifi_is_connected()) {
-			ESP_LOGW(wifi_tag, "IPv4 address lost; reconnecting");
-			esp_wifi_disconnect();
-			connect_deadline = 0;
-			next_connect = now + WIFI_RETRY_US;
-		}
-
 		if ((events & WIFI_EV_GOT_IP) && wifi_is_connected()) {
 			esp_netif_ip_info_t ip;
 			wifi_ap_record_t ap;
 
 			connect_deadline = 0;
+			online = true;
 			if (esp_netif_get_ip_info(wifi_station, &ip) == ESP_OK) {
 				ESP_LOGI(wifi_tag, "Connected: IP=" IPSTR
 				    ", gateway=" IPSTR, IP2STR(&ip.ip),
@@ -125,132 +176,65 @@ wifi_task(void *arg)
 		if (wifi_is_connected())
 			continue;
 
-		if (connect_deadline != 0 && now >= connect_deadline) {
-			ESP_LOGW(wifi_tag, "Connection/DHCP timeout; retrying");
-			esp_wifi_disconnect();
-			connect_deadline = 0;
-			next_connect = now + WIFI_RETRY_US;
+		if (events & WIFI_EV_DISCONNECTED) {
+			ESP_LOGW(wifi_tag, "Disconnected, reason=%u",
+			    (unsigned int)atomic_load(&wifi_disconnect_reason));
 		}
 
-		if (connect_deadline != 0 || now < next_connect)
+		if (online && (events & (WIFI_EV_DISCONNECTED |
+		    WIFI_EV_LOST_IP))) {
+			/* Prefer the primary network after a lost link. */
+			if (!(events & WIFI_EV_DISCONNECTED))
+				wifi_disconnect();
+
+			online = false;
+			network = 0;
+			next_connect = esp_timer_get_time() + WIFI_RETRY_US;
 			continue;
+		}
+
+		if (connect_deadline != 0) {
+			if (!(events & WIFI_EV_DISCONNECTED)) {
+				if (now < connect_deadline)
+					continue;
+
+				ESP_LOGW(wifi_tag, "Connection/DHCP timeout");
+				wifi_disconnect();
+			}
+
+			connect_deadline = 0;
+			next_connect = wifi_retry(&network);
+		}
+
+		if (now < next_connect)
+			continue;
+
+		if (configured != network) {
+			err = esp_wifi_set_config(WIFI_IF_STA,
+			    &wifi_networks[network]);
+			if (err != ESP_OK) {
+				ESP_LOGW(wifi_tag, "Set config failed: %s",
+				    esp_err_to_name(err));
+				next_connect = wifi_retry(&network);
+				continue;
+			}
+
+			configured = network;
+		}
+
+		ESP_LOGI(wifi_tag, "Connecting to %s network",
+		    network == 0 ? "primary" : "backup");
 
 		err = esp_wifi_connect();
 		if (err == ESP_OK) {
-			connect_deadline = now + WIFI_CONNECT_TIMEOUT_US;
+			connect_deadline = esp_timer_get_time() +
+			    WIFI_CONNECT_TIMEOUT_US;
 		} else {
 			ESP_LOGW(wifi_tag, "Connect failed: %s",
 			    esp_err_to_name(err));
-			next_connect = now + WIFI_RETRY_US;
+			next_connect = wifi_retry(&network);
 		}
 	}
-}
-
-/* public functions */
-
-/*
- * Initialize the station, then let wifi_task maintain the connection.
- * An existing NVS partition is never erased on an initialization error.
- */
-esp_err_t
-wifi_init(const char *ssid, const char *password)
-{
-	wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
-	wifi_config_t config = { 0 };
-	esp_event_handler_instance_t wifi_handler = NULL;
-	esp_event_handler_instance_t ip_handler = NULL;
-	bool driver_initialized = false;
-	bool driver_started = false;
-	esp_err_t err;
-	size_t ssid_len, password_len;
-
-	if (ssid == NULL || password == NULL)
-		return ESP_ERR_INVALID_ARG;
-	ssid_len = strlen(ssid);
-	password_len = strlen(password);
-	if (ssid_len == 0 || ssid_len > sizeof (config.sta.ssid) ||
-	    password_len < 8 || password_len > 63)
-		return ESP_ERR_INVALID_ARG;
-	if (wifi_events != NULL || wifi_access_point != NULL)
-		return ESP_ERR_INVALID_STATE;
-
-	err = nvs_flash_init();
-	if (err != ESP_OK)
-		return err;
-	err = esp_netif_init();
-	if (err != ESP_OK)
-		return err;
-	err = esp_event_loop_create_default();
-	if (err != ESP_OK && err != ESP_ERR_INVALID_STATE)
-		return err;
-
-	wifi_events = xEventGroupCreate();
-	if (wifi_events == NULL)
-		return ESP_ERR_NO_MEM;
-	wifi_station = esp_netif_create_default_wifi_sta();
-	if (wifi_station == NULL) {
-		err = ESP_ERR_NO_MEM;
-		goto fail;
-	}
-	err = esp_wifi_init(&init);
-	if (err != ESP_OK)
-		goto fail;
-	driver_initialized = true;
-
-	err = esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
-	    wifi_event, NULL, &wifi_handler);
-	if (err != ESP_OK)
-		goto fail;
-	err = esp_event_handler_instance_register(IP_EVENT, ESP_EVENT_ANY_ID,
-	    wifi_event, NULL, &ip_handler);
-	if (err != ESP_OK)
-		goto fail;
-
-	/* Do not save the password to flash when setting station configuration. */
-	err = esp_wifi_set_storage(WIFI_STORAGE_RAM);
-	if (err != ESP_OK)
-		goto fail;
-	err = esp_wifi_set_mode(WIFI_MODE_STA);
-	if (err != ESP_OK)
-		goto fail;
-	memcpy(config.sta.ssid, ssid, ssid_len);
-	memcpy(config.sta.password, password, password_len);
-	config.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
-	err = esp_wifi_set_config(WIFI_IF_STA, &config);
-	memset(&config, 0, sizeof (config));
-	if (err != ESP_OK)
-		goto fail;
-	err = esp_wifi_start();
-	if (err != ESP_OK)
-		goto fail;
-	driver_started = true;
-	if (xTaskCreatePinnedToCore(wifi_task, "wifi", 6144, NULL, 5,
-	    NULL, 0) != pdPASS) {
-		err = ESP_ERR_NO_MEM;
-		goto fail;
-	}
-
-	return ESP_OK;
-
-fail:
-	if (driver_started)
-		esp_wifi_stop();
-	if (ip_handler != NULL)
-		esp_event_handler_instance_unregister(IP_EVENT, ESP_EVENT_ANY_ID,
-		    ip_handler);
-	if (wifi_handler != NULL)
-		esp_event_handler_instance_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID,
-		    wifi_handler);
-	if (driver_initialized)
-		esp_wifi_deinit();
-	if (wifi_station != NULL)
-		esp_netif_destroy_default_wifi(wifi_station);
-	atomic_store(&wifi_connected, false);
-	atomic_fetch_add(&wifi_generation, 1);
-	vEventGroupDelete(wifi_events);
-	wifi_station = NULL;
-	wifi_events = NULL;
-	return err;
 }
 
 /* Publish AP availability without doing diagnostic output in sys_evt. */
@@ -265,6 +249,144 @@ wifi_ap_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 		atomic_store(&wifi_connected, id == WIFI_EVENT_AP_START);
 		atomic_fetch_add(&wifi_generation, 1);
 	}
+}
+
+/* public functions */
+
+/* Preserve the single-network interface for existing callers. */
+esp_err_t
+wifi_init(const char *ssid, const char *password)
+{
+	return (wifi_init_backup(ssid, password, NULL, NULL));
+}
+
+/*
+ * Initialize the station, then let wifi_task maintain the connection.
+ * An existing NVS partition is never erased on an initialization error.
+ */
+esp_err_t
+wifi_init_backup(const char *ssid, const char *password,
+    const char *backup_ssid, const char *backup_password)
+{
+	wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
+	esp_event_handler_instance_t wifi_handler = NULL;
+	esp_event_handler_instance_t ip_handler = NULL;
+	bool driver_initialized = false;
+	bool driver_started = false;
+	esp_err_t err;
+
+	if (wifi_events != NULL || wifi_access_point != NULL)
+		return (ESP_ERR_INVALID_STATE);
+
+	/* Initialize the primary Wi-Fi network. */
+	err = wifi_profile_init(&wifi_networks[0], ssid, password);
+	if (err != ESP_OK)
+		return (err);
+
+	/* Initialize the optional backup Wi-Fi network. */
+	wifi_has_backup = backup_ssid != NULL && backup_ssid[0] != '\0';
+	if (wifi_has_backup) {
+		err = wifi_profile_init(&wifi_networks[1], backup_ssid,
+		    backup_password);
+		if (err != ESP_OK) {
+			ESP_LOGW(wifi_tag, "Invalid backup Wi-Fi settings");
+			wifi_has_backup = false;
+		}
+	}
+
+	err = nvs_flash_init();
+	if (err != ESP_OK)
+		return (err);
+
+	err = esp_netif_init();
+	if (err != ESP_OK)
+		return (err);
+
+	err = esp_event_loop_create_default();
+	if (err != ESP_OK && err != ESP_ERR_INVALID_STATE)
+		return (err);
+
+	wifi_events = xEventGroupCreate();
+	if (wifi_events == NULL)
+		return (ESP_ERR_NO_MEM);
+
+	wifi_station = esp_netif_create_default_wifi_sta();
+	if (wifi_station == NULL) {
+		err = ESP_ERR_NO_MEM;
+		goto fail;
+	}
+
+	err = esp_wifi_init(&init);
+	if (err != ESP_OK)
+		goto fail;
+
+	driver_initialized = true;
+
+	err = esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
+	    wifi_event, NULL, &wifi_handler);
+	if (err != ESP_OK)
+		goto fail;
+
+	err = esp_event_handler_instance_register(IP_EVENT, ESP_EVENT_ANY_ID,
+	    wifi_event, NULL, &ip_handler);
+	if (err != ESP_OK)
+		goto fail;
+
+	/* Do not save Wi-Fi credentials to NVS. */
+	err = esp_wifi_set_storage(WIFI_STORAGE_RAM);
+	if (err != ESP_OK)
+		goto fail;
+
+	err = esp_wifi_set_mode(WIFI_MODE_STA);
+	if (err != ESP_OK)
+		goto fail;
+
+	/* Always start with the primary network. */
+	err = esp_wifi_set_config(WIFI_IF_STA, &wifi_networks[0]);
+	if (err != ESP_OK)
+		goto fail;
+
+	err = esp_wifi_start();
+	if (err != ESP_OK)
+		goto fail;
+
+	driver_started = true;
+
+	/* Start the task responsible for maintaining the connection. */
+	if (xTaskCreatePinnedToCore(wifi_task, "wifi", 6144, NULL, 5,
+	    NULL, 0) != pdPASS) {
+		err = ESP_ERR_NO_MEM;
+		goto fail;
+	}
+
+	return (ESP_OK);
+
+fail:
+	if (driver_started)
+		esp_wifi_stop();
+
+	if (ip_handler != NULL)
+		esp_event_handler_instance_unregister(IP_EVENT,
+		    ESP_EVENT_ANY_ID, ip_handler);
+
+	if (wifi_handler != NULL)
+		esp_event_handler_instance_unregister(WIFI_EVENT,
+		    ESP_EVENT_ANY_ID, wifi_handler);
+
+	if (driver_initialized)
+		esp_wifi_deinit();
+
+	if (wifi_station != NULL)
+		esp_netif_destroy_default_wifi(wifi_station);
+
+	atomic_store(&wifi_connected, false);
+	atomic_fetch_add(&wifi_generation, 1);
+
+	vEventGroupDelete(wifi_events);
+	wifi_station = NULL;
+	wifi_events = NULL;
+
+	return (err);
 }
 
 /*
