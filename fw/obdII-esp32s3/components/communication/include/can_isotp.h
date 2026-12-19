@@ -6,10 +6,12 @@
 /*
  * Local TX and peer RX identifiers, viewed from the caller.
  * Only normal addressing with 11-bit CAN identifiers is supported.
+ * A zero receive mask defaults to an exact identifier match.
  */
 typedef struct {
-	uint32_t tx_id;
-	uint32_t rx_id;
+	uint32_t	tx_id;
+	uint32_t	rx_id;
+	uint32_t	rx_mask;
 } can_isotp_addr_t;
 
 /*
@@ -62,7 +64,11 @@ extern int can_isotp_send(const can_isotp_addr_t *,
  * timeout_ms specifies the initial receive wait, each subsequent CF wait,
  * and each FC transmission wait, not the duration of the whole message.
  * Unrelated frames do not restart the receive timeout.
- * Frames from other CAN identifiers are consumed and discarded.
+ * The receive mask applies to initial SF and FF reception.
+ * A zero mask selects an exact identifier match.
+ * After receiving an FF, only frames from the same CAN identifier
+ * are accepted until this function returns.
+ * Unrelated frames are consumed and discarded.
  *
  * A new SF or FF replaces any unfinished message.
  * Received FC and CF frames without an active message are ignored.

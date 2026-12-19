@@ -43,7 +43,7 @@ static int
 can_isotp_addr_valid(const can_isotp_addr_t *addr)
 {
 	return (addr != NULL && addr->tx_id <= 0x7ff &&
-	    addr->rx_id <= 0x7ff);
+	    addr->rx_id <= 0x7ff && addr->rx_mask <= 0x7ff);
 }
 
 /*
@@ -282,7 +282,11 @@ can_isotp_send(const can_isotp_addr_t *addr,
  * timeout_ms specifies the initial receive wait, each subsequent CF wait,
  * and each FC transmission wait, not the duration of the whole message.
  * Unrelated frames do not restart the receive timeout.
- * Frames from other CAN identifiers are consumed and discarded.
+ * The receive mask applies to initial SF and FF reception.
+ * A zero mask selects an exact identifier match.
+ * After receiving an FF, only frames from the same CAN identifier
+ * are accepted until this function returns.
+ * Unrelated frames are consumed and discarded.
  *
  * A new SF or FF replaces any unfinished message.
  * Received FC and CF frames without an active message are ignored.
@@ -308,7 +312,7 @@ can_isotp_recv(const can_isotp_addr_t *addr,
 {
 	can_frame_t frame;
 	int64_t deadline, remaining;
-	uint32_t ff_ln;
+	uint32_t ff_ln, rx_id, rx_mask;
 	int err, wait_ms, count, total = 0, offset = 0;
 	int sn = 1, received = 0;
 
@@ -321,6 +325,10 @@ can_isotp_recv(const can_isotp_addr_t *addr,
 	    capacity <= 0 || timeout_ms <= 0) {
 		return (EINVAL);
 	}
+
+	/* Default to an exact CAN identifier match. */
+	rx_mask = addr->rx_mask != 0 ? addr->rx_mask : 0x7ff;
+	rx_id = addr->rx_id & rx_mask;
 
 	deadline = esp_timer_get_time() + (int64_t)timeout_ms * 1000;
 
@@ -337,7 +345,7 @@ can_isotp_recv(const can_isotp_addr_t *addr,
 		}
 
 		if (frame.msgEID.IDE || frame.msgEID.RTR ||
-		    frame.msgSID.SID != addr->rx_id) {
+		    (frame.msgSID.SID & rx_mask) != rx_id) {
 			continue;
 		}
 
@@ -390,11 +398,19 @@ can_isotp_recv(const can_isotp_addr_t *addr,
 				return (err != 0 ? err : EMSGSIZE);
 			}
 
+			/*
+			 * Accept subsequent frames only from the ECU
+			 * which sent the First Frame.
+			 */
+			rx_id = frame.msgSID.SID;
+			rx_mask = 0x7ff;
+
 			/* A new FF starts or replaces a segmented message. */
 			total = (int)ff_ln;
 			offset = CAN_ISOTP_FF_DATA;
 			sn = 1;
 			received = 0;
+
 			(void)memcpy(data, &frame.data[2], offset);
 
 			err = can_isotp_send_fc(addr, CAN_ISOTP_FC_CTS,
@@ -406,7 +422,7 @@ can_isotp_recv(const can_isotp_addr_t *addr,
 
 		case CAN_ISOTP_PCI_CF:
 			if (offset == 0) {
-				/* Ignore stale CF frames before the first FF. */
+				/* Ignore CF frames before the first FF. */
 				continue;
 			}
 			if ((frame.data[0] & 0x0f) != sn) {

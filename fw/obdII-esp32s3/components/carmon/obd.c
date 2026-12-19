@@ -224,12 +224,17 @@ obd_autoscan_read_pid(uint8_t pid, uint8_t *response, int capacity, int *len)
 	static const can_isotp_addr_t addr = {
 		.tx_id = 0x7df,
 		.rx_id = 0x7e8,
+		.rx_mask = 0x7f8,
 	};
+
 	const uint8_t request[] = {
 		OBD_GET_MODE_FROM_PID(pid), pid
 	};
+
+	int64_t deadline, remaining;
 	int err;
 
+	/* Send out PID request with 100ms timeout */
 	err = can_isotp_send(&addr, request, sizeof (request), 100);
 	if (err != 0) {
 		ESP_LOGW("obd", "PID %02X TX failed: %d",
@@ -237,19 +242,59 @@ obd_autoscan_read_pid(uint8_t pid, uint8_t *response, int capacity, int *len)
 		return (err);
 	}
 
-	err = can_isotp_recv(&addr, response, capacity, len, 200);
-	if (err != 0) {
-		ESP_LOGW("obd", "PID %02X RX failed: %d",
-		    (unsigned int)pid, err);
-		return (err);
-	}
+	/*
+	 * Keep the original receive timeout when discarding
+	 * responses for other PIDs.
+	 * Go with 200ms timeout.
+	 */
+	deadline = esp_timer_get_time() + 200000;
 
-	if (*len < 3 || response[0] != (request[0] | 0x40) ||
-	    response[1] != pid) {
-		return (EPROTO);
-	}
+	/*
+	 * Wait until valid PID response is received or error occurs.
+	 * Filter out responses for other PIDs which may have come
+	 * from other ECU.
+	 * Go with 200ms timeout.
+	 */
+	for (;;) {
+		/* Recalculate remaining timeout */
+		remaining = deadline - esp_timer_get_time();
+		if (remaining <= 0) {
+			return (ETIMEDOUT);
+		}
 
-	return (0);
+		err = can_isotp_recv(&addr, response, capacity, len,
+		    (int)((remaining + 999) / 1000));
+
+		if (err != 0) {
+			ESP_LOGW("obd", "PID %02X RX failed: %d",
+			    (unsigned int)pid, err);
+			return (err);
+		}
+
+		/* Frame too short */
+		if (*len < 3) {
+			return (EPROTO);
+		}
+
+		/*
+		 * Discard positive responses for other PIDs.
+		 * These may have been sent by another ECU in
+		 * response to a previous request.
+		 */
+		if (response[1] != pid &&
+		    (response[0] == (OBD_MODE_GET_PID | 0x40) ||
+		    response[0] == (OBD_MODE_GET_PID_TOYOTA | 0x40))) {
+			continue;
+		}
+
+		/* Validate the response to the current request. */
+		if (response[0] != (request[0] | 0x40) ||
+		    response[1] != pid) {
+			return (EPROTO);
+		}
+
+		return (0);
+	}
 }
 
 /* Copy one queued sample to port_task() without waiting. */
