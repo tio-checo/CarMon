@@ -64,6 +64,8 @@
 
 #include "carmon_media.h"
 
+#include "esp_heap_caps.h"
+
 #include <errno.h>
 #include <inttypes.h>
 #include <sys/time.h>
@@ -143,8 +145,8 @@ static int	dlfs_ll_write_buf_num;
  */
 static int	dlfs_ul_flush_buf_num;
 
-/* buffer cache - array of dlfs_cache_buf_entry_t structures */
-static dlfs_buf_cache_entry_t dlfs_buf_cache[DLFS_BUF_CACHE_SIZE];
+/* Buffer cache allocated in external PSRAM. */
+static dlfs_buf_cache_entry_t *dlfs_buf_cache;
 
 /* local functions */
 
@@ -444,6 +446,7 @@ dlfs_flush(unsigned long long sec, BOOL write_eof_mark, BOOL update_inode_time)
  *          ENODEV - storage not available
  *          EIO    - sector read failed
  *          EINVAL - media too small
+ *          ENOMEM - buffer cache allocation failed
  */
 int
 dlfs_init(void)
@@ -463,6 +466,19 @@ dlfs_init(void)
 	dlfs_read_file.sec = DLFS_INVALID_SECTOR;
 	dlfs_read_file.pos = 0;
 	dlfs_read_file.sbufp = &dlfs_read_buf;
+
+	/*
+	 * Allocate buffer cache in external PSRAM.
+	 * Reuse existing buffers if DLFS is reinitialized.
+	 */
+	if (dlfs_buf_cache == NULL) {
+		dlfs_buf_cache = heap_caps_calloc(DLFS_BUF_CACHE_SIZE,
+		    sizeof (*dlfs_buf_cache),
+		    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+		if (dlfs_buf_cache == NULL) {
+			return (ENOMEM);
+		}
+	}
 
 	/*
 	 * Initialize buffer cache framework.
@@ -862,8 +878,8 @@ dlfs_flush_ul_svc(void)
 {
 	int cbi;
 
-	/* Wait until the system clock has been initialized. */
-	if (!pcore_time_valid()) {
+	/* Wait until both storage and system clock have been initialized. */
+	if (!dlfs_media_ready || !pcore_time_valid()) {
 		return;
 	}
 

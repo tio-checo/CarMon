@@ -31,6 +31,7 @@
 #endif
 
 #include "esp_err.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -68,7 +69,7 @@
 #define	OBD_AUTOSCAN_PERIOD_US		10000	/* 10ms default period */
 #define	OBD_AUTOSCAN_STACK_SIZE		4096
 #define	OBD_AUTOSCAN_PRIORITY		5
-#define	OBD_AUTOSCAN_SAMPLE_QUEUE_SIZE	16
+#define	OBD_AUTOSCAN_SAMPLE_QUEUE_SIZE	256
 
 /*
  * When CAN communication with ECU is lost, switch to listen-only mode
@@ -92,8 +93,6 @@ static _Atomic(obd_autoscan_state_t) obd_autoscan_state;
 /* The autoscan task produces samples and port_task() consumes them. */
 static QueueHandle_t obd_autoscan_sample_queue;
 static StaticQueue_t obd_autoscan_sample_queue_control;
-static uint8_t obd_autoscan_sample_queue_storage[
-    OBD_AUTOSCAN_SAMPLE_QUEUE_SIZE * sizeof (obd_autoscan_sample_t)];
 
 /* Type of lower communication layer */
 static OBD_COMM_MODE obd_comm_mode;
@@ -1963,6 +1962,7 @@ obd_process_query(char *data, int ln)
 int
 obd_init(void)
 {
+	uint8_t *storage;
 	int err;
 
 	/* Initialize ECU state machine */
@@ -1997,26 +1997,37 @@ obd_init(void)
 		return (err);
 	}
 
-	/* Allocate the autoscan sample queue before starting its producer. */
-	obd_autoscan_sample_queue = xQueueCreateStatic(
-	    OBD_AUTOSCAN_SAMPLE_QUEUE_SIZE, sizeof (obd_autoscan_sample_t),
-	    obd_autoscan_sample_queue_storage,
-	    &obd_autoscan_sample_queue_control);
-	if (obd_autoscan_sample_queue == NULL) {
+	/*
+	 * Keep the queue control structure in internal RAM.
+	 * Allocate sample storage in external PSRAM.
+	 */
+	storage = heap_caps_malloc(OBD_AUTOSCAN_SAMPLE_QUEUE_SIZE *
+	    sizeof (obd_autoscan_sample_t),
+	    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+	if (storage == NULL) {
+		ESP_LOGE("obd", "Cannot allocate sample queue in PSRAM");
 		return (ENOMEM);
 	}
 
-	/* Create auto-scan task */
+	/* Create the autoscan sample queue before starting its producer. */
+	obd_autoscan_sample_queue = xQueueCreateStatic(
+	    OBD_AUTOSCAN_SAMPLE_QUEUE_SIZE,
+	    sizeof (obd_autoscan_sample_t), storage,
+	    &obd_autoscan_sample_queue_control);
+	if (obd_autoscan_sample_queue == NULL) {
+		heap_caps_free(storage);
+		return (ENOMEM);
+	}
+
+	/* Create auto-scan task. */
 	if (xTaskCreatePinnedToCore(obd_autoscan_task, "obd_autoscan",
 	    OBD_AUTOSCAN_STACK_SIZE, NULL, OBD_AUTOSCAN_PRIORITY,
 	    NULL, 1) != pdPASS) {
+		vQueueDelete(obd_autoscan_sample_queue);
+		obd_autoscan_sample_queue = NULL;
+		heap_caps_free(storage);
 		return (ENOMEM);
 	}
-
-#if 0
-	/* register and enable OBD service */
-	rtl_svc_init("Obd", obd_svc, TRUE, FALSE);
-#endif /* 0 */
 
 	return 0;
 }

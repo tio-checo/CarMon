@@ -49,7 +49,7 @@
 #define	DLFS_DATA_UNUSED	((unsigned long)-1)
 
 /* number of cached sector buffers */
-#define	DLFS_BUF_CACHE_SIZE	8
+#define	DLFS_BUF_CACHE_SIZE	32
 
 /* types */
 
