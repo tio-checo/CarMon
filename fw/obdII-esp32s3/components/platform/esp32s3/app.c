@@ -37,15 +37,28 @@ carmon_app_init(void)
 	 */
 	INIT(i2c_init());
 
-	/* Report missing I2C devices without preventing startup. */
+	/*
+	 * Report EEPROM initialization failure without
+	 * preventing autonomous operation.
+	 */
 	err = ee24_init();
 	if (err != 0) {
+		cm_error_set(CM_ERR_EEPROM);
 		ESP_LOGW("carmon", "EEPROM initialization failed: %d", err);
+	} else {
+		cm_error_clear(CM_ERR_EEPROM);
 	}
 
+	/*
+	 * Report RTC initialization failure without
+	 * preventing autonomous operation.
+	 */
 	err = pcf8563_init();
 	if (err != 0) {
+		cm_error_set(CM_ERR_RTC);
 		ESP_LOGW("carmon", "RTC initialization failed: %d", err);
+	} else {
+		cm_error_clear(CM_ERR_RTC);
 	}
 
 	INIT(mon_init());

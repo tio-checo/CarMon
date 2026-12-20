@@ -117,15 +117,28 @@ check_led(int ms, int color)
 	}
 }
 
+/* Check one second of startup indication for one device. */
+static void
+check_slot(int flashes)
+{
+	int i;
+
+	for (i = 0; i < flashes; i++) {
+		check_led(100, HB_COLOR_RED);
+		check_led(100, HB_COLOR_NONE);
+	}
+	check_led(1000 - 200 * flashes, HB_COLOR_NONE);
+}
+
 /*
  * Start each case in a fresh process so the first RTL tick sees the
  * requested errors without a test-only reset of the firmware state.
  */
 static void
-test_startup(unsigned int errors, int flashes)
+test_startup(unsigned int errors)
 {
 	pid_t pid;
-	int status, cycle, i;
+	int status, cycle;
 
 	pid = fork();
 	assert(pid >= 0);
@@ -142,15 +155,13 @@ test_startup(unsigned int errors, int flashes)
 
 	/* Steady green makes any suppression of normal output visible. */
 	rtl_hb_mode(HB_MODE_ON, 0, 0, HB_COLOR_GREEN);
-	if (flashes == 0) {
+	if (errors == 0) {
 		check_led(9000, HB_COLOR_GREEN);
 	} else {
 		for (cycle = 0; cycle < 3; cycle++) {
-			for (i = 0; i < flashes; i++) {
-				check_led(250, HB_COLOR_RED);
-				check_led(250, HB_COLOR_NONE);
-			}
-			check_led(3000 - flashes * 500, HB_COLOR_NONE);
+			check_slot((errors & CM_ERR_SD) ? 1 : 0);
+			check_slot((errors & CM_ERR_EEPROM) ? 2 : 0);
+			check_slot((errors & CM_ERR_RTC) ? 3 : 0);
 		}
 	}
 
@@ -183,7 +194,7 @@ test_sd_error(void)
 		tick();
 		if (previous && !gpio_level)
 			flashes++;
-		if (i < RTL_TIME_MS2RTICKS(250)) {
+		if (i < RTL_TIME_MS2RTICKS(100)) {
 			assert(red_level && !green_level);
 		} else {
 			assert(!red_level && green_level == !gpio_level);
@@ -192,14 +203,14 @@ test_sd_error(void)
 	assert(flashes == 6);
 
 	/* Switch to steady yellow during the second red flash. */
-	check_led(100, HB_COLOR_RED);
+	check_led(50, HB_COLOR_RED);
 	rtl_hb_mode(HB_MODE_ON, 0, 0, HB_COLOR_YELLOW);
-	check_led(150, HB_COLOR_RED);
-	check_led(2750, HB_COLOR_YELLOW);
+	check_led(50, HB_COLOR_RED);
+	check_led(2900, HB_COLOR_YELLOW);
 
 	for (i = 2; i < 200; i++) {
-		check_led(250, HB_COLOR_RED);
-		check_led(2750, HB_COLOR_YELLOW);
+		check_led(100, HB_COLOR_RED);
+		check_led(2900, HB_COLOR_YELLOW);
 	}
 
 	/* No further flashes while the same SD error remains set. */
@@ -210,13 +221,13 @@ test_sd_error(void)
 	test_errors = 0;
 	check_led(1, HB_COLOR_NONE);
 	test_errors = CM_ERR_SD;
-	check_led(100, HB_COLOR_RED);
+	check_led(50, HB_COLOR_RED);
 	test_errors = 0;
 	check_led(1, HB_COLOR_NONE);
 	test_errors = CM_ERR_SD;
-	check_led(250, HB_COLOR_RED);
-	check_led(2750, HB_COLOR_NONE);
-	check_led(250, HB_COLOR_RED);
+	check_led(100, HB_COLOR_RED);
+	check_led(2900, HB_COLOR_NONE);
+	check_led(50, HB_COLOR_RED);
 	test_errors = 0;
 }
 
@@ -226,12 +237,14 @@ static int third(void) { call_order[calls++] = 3; return 0; }
 
 int main(void)
 {
-    test_startup(0, 0);
-    test_startup(CM_ERR_SD, 1);
-    test_startup(CM_ERR_EEPROM, 2);
-    test_startup(CM_ERR_RTC, 3);
-    test_startup(CM_ERR_EEPROM | CM_ERR_RTC, 2);
-    test_startup(CM_ERR_SD | CM_ERR_EEPROM | CM_ERR_RTC, 1);
+    test_startup(0);
+    test_startup(CM_ERR_SD);
+    test_startup(CM_ERR_EEPROM);
+    test_startup(CM_ERR_RTC);
+    test_startup(CM_ERR_SD | CM_ERR_EEPROM);
+    test_startup(CM_ERR_SD | CM_ERR_RTC);
+    test_startup(CM_ERR_EEPROM | CM_ERR_RTC);
+    test_startup(CM_ERR_SD | CM_ERR_EEPROM | CM_ERR_RTC);
 
     assert(rtl_init() == EINVAL); /* Must allocate the interrupt on CPU1. */
     core = 1;

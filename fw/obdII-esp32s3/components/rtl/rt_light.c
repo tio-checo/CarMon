@@ -39,7 +39,8 @@
 
 /* Hardware error indication timing. */
 #define	HB_ERR_PERIOD	RTL_TIME_MS2RTICKS(3000)
-#define	HB_ERR_FLASH	RTL_TIME_MS2RTICKS(250)
+#define	HB_ERR_FLASH	RTL_TIME_MS2RTICKS(100)
+#define	HB_ERR_SLOT	RTL_TIME_MS2RTICKS(1000)
 #define	HB_ERR_STARTUP	(3 * HB_ERR_PERIOD)
 #define	HB_ERR_RUNTIME	RTL_TIME_MS2RTICKS(600000)
 
@@ -189,30 +190,23 @@ rtl_hb_update_color(void)
 
 		if (err_duration == HB_ERR_STARTUP) {
 			/*
-			 * Select the highest priority hardware error.
-			 * One flash for SD, two for EEPROM,
-			 * three for RTC.
+			 * Reserve one second per device in each period.
+			 * Keep unused slots dark while reporting errors.
 			 */
-			if (errors & CM_ERR_SD) {
-				flashes = 1;
-			} else if (errors & CM_ERR_EEPROM) {
-				flashes = 2;
-			} else if (errors & CM_ERR_RTC) {
-				flashes = 3;
+			if (t < HB_ERR_SLOT) {
+				flashes = (errors & CM_ERR_SD) ? 1 : 0;
+			} else if (t < 2 * HB_ERR_SLOT) {
+				flashes = (errors & CM_ERR_EEPROM) ? 2 : 0;
 			} else {
-				flashes = 0;
+				flashes = (errors & CM_ERR_RTC) ? 3 : 0;
 			}
 
-			/*
-			 * Suppress regular heartbeat indication
-			 * during startup error reporting.
-			 */
-			if (flashes != 0) {
+			t %= HB_ERR_SLOT;
+			if (errors != 0) {
+				color = HB_COLOR_NONE;
 				if (t < 2 * flashes * HB_ERR_FLASH &&
 				    (t / HB_ERR_FLASH) % 2 == 0) {
 					color = HB_COLOR_RED;
-				} else {
-					color = HB_COLOR_NONE;
 				}
 			}
 		} else {
