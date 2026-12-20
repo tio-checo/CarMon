@@ -1,5 +1,7 @@
 #include <errno.h>
 #include <stdio.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include "test_idf.h"
 #include "rt_light.h"
 #include "carmon.h"
@@ -101,54 +103,121 @@ test_heartbeat(void)
 	assert(gpio_level && !red_level && !green_level);
 }
 
+/* Check both channels on every simulated 500 us tick. */
+static void
+check_led(int ms, int color)
+{
+	int i;
+
+	for (i = 0; i < RTL_TIME_MS2RTICKS(ms); i++) {
+		calls = 0;
+		tick();
+		assert(red_level == ((color & HB_COLOR_RED) != 0));
+		assert(green_level == ((color & HB_COLOR_GREEN) != 0));
+	}
+}
+
 /*
- * An SD error overrides the external LED for 100 ms every five seconds.
- * The active-low heartbeat on D1 must keep running throughout the flash.
+ * Start each case in a fresh process so the first RTL tick sees the
+ * requested errors without a test-only reset of the firmware state.
+ */
+static void
+test_startup(unsigned int errors, int flashes)
+{
+	pid_t pid;
+	int status, cycle, i;
+
+	pid = fork();
+	assert(pid >= 0);
+	if (pid != 0) {
+		assert(waitpid(pid, &status, 0) == pid);
+		assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+		return;
+	}
+
+	core = 1;
+	assert(rtl_init() == 0);
+	assert(rtl_svc_handler_enable() == 0);
+	test_errors = errors;
+
+	/* Steady green makes any suppression of normal output visible. */
+	rtl_hb_mode(HB_MODE_ON, 0, 0, HB_COLOR_GREEN);
+	if (flashes == 0) {
+		check_led(9000, HB_COLOR_GREEN);
+	} else {
+		for (cycle = 0; cycle < 3; cycle++) {
+			for (i = 0; i < flashes; i++) {
+				check_led(250, HB_COLOR_RED);
+				check_led(250, HB_COLOR_NONE);
+			}
+			check_led(3000 - flashes * 500, HB_COLOR_NONE);
+		}
+	}
+
+	/* A persistent startup fault must not trigger another burst. */
+	check_led(3000, HB_COLOR_GREEN);
+	_exit(0);
+}
+
+/*
+ * A new SD failure produces 200 flashes over ten minutes.
+ * Only the red flash itself overrides the regular indication.
  */
 static void
 test_sd_error(void)
 {
 	int i, flashes = 0;
 
+	/* EEPROM and RTC faults alone must not restart the indication. */
+	rtl_hb_mode(HB_MODE_OFF, 0, 0, HB_COLOR_NONE);
+	test_errors = CM_ERR_EEPROM | CM_ERR_RTC;
+	check_led(3000, HB_COLOR_NONE);
+
+	/* Check the green heartbeat against active-low D1 for one cycle. */
 	rtl_hb_mode(HB_MODE_FIFTY_FIFTY, 500, 0, HB_COLOR_GREEN);
-	test_errors = CM_ERR_SD;
-	for (i = 0; i < RTL_TIME_MS2RTICKS(5000); i++) {
+	test_errors |= CM_ERR_SD;
+	for (i = 0; i < RTL_TIME_MS2RTICKS(3000); i++) {
 		int previous = gpio_level;
 
 		calls = 0;
 		tick();
 		if (previous && !gpio_level)
 			flashes++;
-		if (i < RTL_TIME_MS2RTICKS(100)) {
+		if (i < RTL_TIME_MS2RTICKS(250)) {
 			assert(red_level && !green_level);
 		} else {
 			assert(!red_level && green_level == !gpio_level);
 		}
 	}
-	assert(flashes == 10);
+	assert(flashes == 6);
 
 	/* Switch to steady yellow during the second red flash. */
-	for (i = 0; i < RTL_TIME_MS2RTICKS(100); i++) {
-		if (i == RTL_TIME_MS2RTICKS(50))
-			rtl_hb_mode(HB_MODE_ON, 0, 0, HB_COLOR_YELLOW);
-		calls = 0;
-		tick();
-		assert(red_level && !green_level);
-	}
-	tick();
-	assert(!gpio_level && red_level && green_level);
+	check_led(100, HB_COLOR_RED);
+	rtl_hb_mode(HB_MODE_ON, 0, 0, HB_COLOR_YELLOW);
+	check_led(150, HB_COLOR_RED);
+	check_led(2750, HB_COLOR_YELLOW);
 
-	/* A new error flashes immediately, even with the heartbeat off. */
+	for (i = 2; i < 200; i++) {
+		check_led(250, HB_COLOR_RED);
+		check_led(2750, HB_COLOR_YELLOW);
+	}
+
+	/* No further flashes while the same SD error remains set. */
+	check_led(6000, HB_COLOR_YELLOW);
+
+	/* Clear during a flash, then verify a fresh three-second cycle. */
 	rtl_hb_mode(HB_MODE_OFF, 0, 0, HB_COLOR_NONE);
 	test_errors = 0;
-	tick();
-	assert(gpio_level && !red_level && !green_level);
+	check_led(1, HB_COLOR_NONE);
 	test_errors = CM_ERR_SD;
-	tick();
-	assert(gpio_level && red_level && !green_level);
+	check_led(100, HB_COLOR_RED);
 	test_errors = 0;
-	tick();
-	assert(gpio_level && !red_level && !green_level);
+	check_led(1, HB_COLOR_NONE);
+	test_errors = CM_ERR_SD;
+	check_led(250, HB_COLOR_RED);
+	check_led(2750, HB_COLOR_NONE);
+	check_led(250, HB_COLOR_RED);
+	test_errors = 0;
 }
 
 static int first(void) { call_order[calls++] = 1; if (enter_diag) diag = true; return 0; }
@@ -157,6 +226,13 @@ static int third(void) { call_order[calls++] = 3; return 0; }
 
 int main(void)
 {
+    test_startup(0, 0);
+    test_startup(CM_ERR_SD, 1);
+    test_startup(CM_ERR_EEPROM, 2);
+    test_startup(CM_ERR_RTC, 3);
+    test_startup(CM_ERR_EEPROM | CM_ERR_RTC, 2);
+    test_startup(CM_ERR_SD | CM_ERR_EEPROM | CM_ERR_RTC, 1);
+
     assert(rtl_init() == EINVAL); /* Must allocate the interrupt on CPU1. */
     core = 1;
     assert(rtl_init() == 0);
@@ -193,6 +269,7 @@ int main(void)
     test_sd_error();
     assert(rtl_suspend() == 0 && !running && stops == 1);
     assert(rtl_svc_handler_disable() == 0 && stops == 1);
-    puts("RTL PASS: CPU affinity, 500-us alarm, pool exhaustion, timer expiry, service order/filtering and heartbeat");
+    puts("RTL PASS: CPU affinity, 500-us alarm, pool exhaustion, timer expiry, "
+        "service order/filtering, heartbeat and startup/runtime LED errors");
     return 0;
 }

@@ -38,8 +38,10 @@
 /* constants */
 
 /* Hardware error indication timing. */
-#define	HB_ERR_PERIOD	RTL_TIME_MS2RTICKS(5000)
-#define	HB_ERR_FLASH	RTL_TIME_MS2RTICKS(100)
+#define	HB_ERR_PERIOD	RTL_TIME_MS2RTICKS(3000)
+#define	HB_ERR_FLASH	RTL_TIME_MS2RTICKS(250)
+#define	HB_ERR_STARTUP	(3 * HB_ERR_PERIOD)
+#define	HB_ERR_RUNTIME	RTL_TIME_MS2RTICKS(600000)
 
 #define RTL_TIMER_POOL_SIZE	16	/* # of available timers */
 #define RTL_CV_POOL_SIZE	16	/* # of available cond vars */
@@ -143,33 +145,89 @@ rtl_hb_set_level(int level)
 
 /*
  * Update the external two-color LED.
- * Hardware error indication temporarily overrides the regular
- * heartbeat color without disturbing the heartbeat state machine.
+ *
+ * Report hardware errors exclusively during the first nine
+ * seconds after startup. Repeat the error indication three
+ * times with a period of three seconds.
+ *
+ * Report new SD card failures during operation for ten
+ * minutes, preserving the regular heartbeat indication
+ * between red flashes.
+ *
+ * The heartbeat state machine remains unaffected.
  */
 static void
 rtl_hb_update_color(void)
 {
 	static int err_counter;
+	static int err_duration = HB_ERR_STARTUP;
+	static unsigned int prev_errors;
 	static int prev_color = -1;
-	int color;
+	unsigned int errors;
+	int color, flashes, t;
 
 	/* Determine the regular heartbeat color. */
 	color = hb_level ? HB_COLOR_NONE : hb_color;
 
+	errors = cm_error_get();
+
 	/*
-	 * SD card error - one short red flash every five seconds.
-	 * Start flashing immediately when the error is detected.
+	 * Restart error indication on a new SD card failure.
+	 * Errors already present at startup use the shorter
+	 * startup indication period.
 	 */
-	if (cm_error_get() & CM_ERR_SD) {
-		if (err_counter < HB_ERR_FLASH) {
-			color = HB_COLOR_RED;
+	if (err_counter != 0 &&
+	    (errors & ~prev_errors & CM_ERR_SD) != 0) {
+		err_counter = 0;
+		err_duration = HB_ERR_RUNTIME;
+	}
+
+	prev_errors = errors;
+
+	if (err_counter < err_duration) {
+		t = err_counter % HB_ERR_PERIOD;
+
+		if (err_duration == HB_ERR_STARTUP) {
+			/*
+			 * Select the highest priority hardware error.
+			 * One flash for SD, two for EEPROM,
+			 * three for RTC.
+			 */
+			if (errors & CM_ERR_SD) {
+				flashes = 1;
+			} else if (errors & CM_ERR_EEPROM) {
+				flashes = 2;
+			} else if (errors & CM_ERR_RTC) {
+				flashes = 3;
+			} else {
+				flashes = 0;
+			}
+
+			/*
+			 * Suppress regular heartbeat indication
+			 * during startup error reporting.
+			 */
+			if (flashes != 0) {
+				if (t < 2 * flashes * HB_ERR_FLASH &&
+				    (t / HB_ERR_FLASH) % 2 == 0) {
+					color = HB_COLOR_RED;
+				} else {
+					color = HB_COLOR_NONE;
+				}
+			}
+		} else {
+			/*
+			 * Runtime SD card failure.
+			 * Preserve regular heartbeat indication
+			 * between red flashes.
+			 */
+			if ((errors & CM_ERR_SD) &&
+			    t < HB_ERR_FLASH) {
+				color = HB_COLOR_RED;
+			}
 		}
 
-		if (++err_counter >= HB_ERR_PERIOD) {
-			err_counter = 0;
-		}
-	} else {
-		err_counter = 0;
+		err_counter++;
 	}
 
 	/* Update GPIOs only when the displayed color changes. */
