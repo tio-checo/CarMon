@@ -50,6 +50,8 @@ extern const char *WIFI_EVENT, *IP_EVENT;
 #define ESP_EVENT_ANY_ID -1
 #define WIFI_EVENT_STA_START 1
 #define WIFI_EVENT_STA_DISCONNECTED 2
+#define WIFI_EVENT_AP_START 5
+#define WIFI_EVENT_AP_STOP 6
 #define IP_EVENT_STA_GOT_IP 3
 #define IP_EVENT_STA_LOST_IP 4
 esp_err_t esp_event_loop_create_default(void);
@@ -66,21 +68,29 @@ typedef struct { esp_ip4_addr_t ip, netmask, gw; } esp_netif_ip_info_t;
 #define IP2STR(ip) (ip)->a, (ip)->b, (ip)->c, (ip)->d
 esp_err_t esp_netif_init(void);
 esp_netif_t *esp_netif_create_default_wifi_sta(void);
+esp_netif_t *esp_netif_create_default_wifi_ap(void);
 void esp_netif_destroy_default_wifi(void *);
 esp_err_t esp_netif_get_ip_info(esp_netif_t *, esp_netif_ip_info_t *);
 
 typedef struct { int unused; } wifi_init_config_t;
 #define WIFI_INIT_CONFIG_DEFAULT() { 0 }
-typedef struct {
+typedef union {
     struct {
         uint8_t ssid[32], password[64];
         struct { int authmode; } threshold;
     } sta;
+    struct {
+        uint8_t ssid[32], password[64];
+        uint8_t ssid_len, channel, max_connection;
+        int authmode;
+    } ap;
 } wifi_config_t;
 typedef struct { int rssi; unsigned int primary; } wifi_ap_record_t;
 #define WIFI_STORAGE_RAM 1
 #define WIFI_MODE_STA 1
+#define WIFI_MODE_AP 2
 #define WIFI_IF_STA 1
+#define WIFI_IF_AP 2
 #define WIFI_AUTH_WPA2_PSK 3
 esp_err_t nvs_flash_init(void);
 esp_err_t esp_wifi_init(const wifi_init_config_t *);

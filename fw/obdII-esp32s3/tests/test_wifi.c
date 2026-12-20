@@ -6,8 +6,9 @@
 
 const char *WIFI_EVENT = "wifi", *IP_EVENT = "ip";
 static esp_event_handler_t wifi_handler, ip_handler;
-static esp_netif_t station;
-static atomic_uint connects, disconnects;
+static esp_netif_t station, access_point;
+static bool ap_mode;
+static atomic_uint connects, disconnects, links;
 static unsigned int stops, deinits, destroys;
 static esp_err_t nvs_result;
 
@@ -15,13 +16,37 @@ esp_err_t nvs_flash_init(void) { return nvs_result; }
 esp_err_t esp_netif_init(void) { return ESP_OK; }
 esp_err_t esp_event_loop_create_default(void) { return ESP_OK; }
 esp_netif_t *esp_netif_create_default_wifi_sta(void) { return &station; }
-void esp_netif_destroy_default_wifi(void *p) { assert(p == &station); destroys++; }
+esp_netif_t *esp_netif_create_default_wifi_ap(void) { return &access_point; }
+void
+esp_netif_destroy_default_wifi(void *p)
+{
+	assert(p == (ap_mode ? &access_point : &station));
+	destroys++;
+}
 esp_err_t esp_wifi_init(const wifi_init_config_t *p) { return ESP_OK; }
 esp_err_t esp_wifi_deinit(void) { deinits++; return ESP_OK; }
 esp_err_t esp_wifi_set_storage(int storage) { assert(storage == WIFI_STORAGE_RAM); return ESP_OK; }
-esp_err_t esp_wifi_set_mode(int mode) { assert(mode == WIFI_MODE_STA); return ESP_OK; }
+esp_err_t
+esp_wifi_set_mode(int mode)
+{
+	assert(mode == (ap_mode ? WIFI_MODE_AP : WIFI_MODE_STA));
+	return (ESP_OK);
+}
+
 esp_err_t esp_wifi_set_config(int mode, wifi_config_t *config)
 {
+	if (ap_mode) {
+		assert(mode == WIFI_IF_AP);
+		assert(config->ap.ssid_len == strlen("test-ap"));
+		assert(strcmp((char *)config->ap.ssid, "test-ap") == 0);
+		assert(strcmp((char *)config->ap.password,
+		    "host-test-password") == 0);
+		assert(config->ap.authmode == WIFI_AUTH_WPA2_PSK);
+		assert(config->ap.channel == 1);
+		assert(config->ap.max_connection == 2);
+		return (ESP_OK);
+	}
+
 	assert(mode == WIFI_IF_STA);
 	assert(strcmp((char *)config->sta.ssid, "test-router") == 0);
 	assert(strcmp((char *)config->sta.password, "host-test-password") == 0);
@@ -56,7 +81,8 @@ esp_event_handler_instance_unregister(esp_event_base_t base, int32_t id,
 
 esp_err_t esp_wifi_start(void)
 {
-	wifi_handler(NULL, WIFI_EVENT, WIFI_EVENT_STA_START, NULL);
+	wifi_handler(NULL, WIFI_EVENT, ap_mode ? WIFI_EVENT_AP_START :
+	    WIFI_EVENT_STA_START, NULL);
 	return ESP_OK;
 }
 esp_err_t esp_wifi_stop(void) { stops++; return ESP_OK; }
@@ -80,6 +106,7 @@ esp_err_t esp_wifi_sta_get_ap_info(wifi_ap_record_t *ap)
 {
 	ap->rssi = -69;
 	ap->primary = 11;
+	atomic_fetch_add(&links, 1);
 	return ESP_OK;
 }
 
@@ -91,12 +118,44 @@ wifi_test_wait(atomic_uint *counter, unsigned int target)
 	assert(atomic_load(counter) >= target);
 }
 
-int
-main(void)
+/* Each scenario starts with a fresh driver in a separate process. */
+static void
+wifi_test_ap(void)
 {
 	uint32_t generation;
-	unsigned int count;
 
+	assert(!wifi_is_connected());
+	assert(wifi_ap_init("", "password") == ESP_ERR_INVALID_ARG);
+	assert(wifi_ap_init("test-ap", "short") == ESP_ERR_INVALID_ARG);
+	generation = wifi_get_generation();
+	assert(wifi_ap_init("test-ap", "host-test-password") == ESP_OK);
+	assert(wifi_is_connected() && wifi_get_generation() != generation);
+	assert(wifi_handler != NULL && ip_handler == NULL);
+	assert(wifi_init("test-router", "host-test-password") ==
+	    ESP_ERR_INVALID_STATE);
+
+	generation = wifi_get_generation();
+	wifi_handler(NULL, WIFI_EVENT, WIFI_EVENT_AP_STOP, NULL);
+	assert(!wifi_is_connected() && wifi_get_generation() != generation);
+	generation = wifi_get_generation();
+	wifi_handler(NULL, WIFI_EVENT, WIFI_EVENT_AP_START, NULL);
+	assert(wifi_is_connected() && wifi_get_generation() != generation);
+	assert(atomic_load(&connects) == 0);
+	puts("WIFI AP PASS: configuration, start, stop and link generations");
+}
+
+int
+main(int argc, char **argv)
+{
+	uint32_t generation;
+	unsigned int count, retries;
+
+	if (argc == 2 && strcmp(argv[1], "ap") == 0) {
+		ap_mode = true;
+		wifi_test_ap();
+		return (0);
+	}
+	assert(argc == 1 || (argc == 2 && strcmp(argv[1], "sta") == 0));
 	assert(!wifi_is_connected());
 	assert(wifi_init(NULL, "password") == ESP_ERR_INVALID_ARG);
 	assert(wifi_init("", "password") == ESP_ERR_INVALID_ARG);
@@ -115,6 +174,7 @@ main(void)
 	assert(!wifi_is_connected());
 	ip_handler(NULL, IP_EVENT, IP_EVENT_STA_GOT_IP, NULL);
 	assert(wifi_is_connected());
+	wifi_test_wait(&links, 1);
 	generation = wifi_get_generation();
 
 	/* Even a disconnect/reconnect within one task timeslice invalidates TCP. */
@@ -122,7 +182,7 @@ main(void)
 	assert(!wifi_is_connected() && wifi_get_generation() != generation);
 	ip_handler(NULL, IP_EVENT, IP_EVENT_STA_GOT_IP, NULL);
 	assert(wifi_is_connected() && wifi_get_generation() != generation);
-	vTaskDelay(100);
+	wifi_test_wait(&links, 2);
 
 	/* A real disconnect schedules another connection attempt. */
 	count = atomic_load(&connects);
@@ -132,15 +192,19 @@ main(void)
 	/* Move the test clock to verify the DHCP timeout without a 30-s wait. */
 	vTaskDelay(50);
 	count = atomic_load(&disconnects);
+	retries = atomic_load(&connects);
 	network_test_advance_time(31000000LL);
 	wifi_test_wait(&disconnects, count + 1);
-	wifi_test_wait(&connects, atomic_load(&connects) + 1);
+	wifi_test_wait(&connects, retries + 1);
 	ip_handler(NULL, IP_EVENT, IP_EVENT_STA_GOT_IP, NULL);
+	wifi_test_wait(&links, 3);
 	generation = wifi_get_generation();
+	retries = atomic_load(&connects);
 	ip_handler(NULL, IP_EVENT, IP_EVENT_STA_LOST_IP, NULL);
 	assert(!wifi_is_connected() && wifi_get_generation() != generation);
-	wifi_test_wait(&connects, atomic_load(&connects) + 1);
+	wifi_test_wait(&connects, retries + 1);
 	ip_handler(NULL, IP_EVENT, IP_EVENT_STA_GOT_IP, NULL);
+	wifi_test_wait(&links, 4);
 	assert(wifi_is_connected());
 	puts("WIFI PASS: validation, RAM credentials, init cleanup, reconnect, DHCP timeout and link generations");
 	return 0;

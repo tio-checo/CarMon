@@ -5,6 +5,8 @@
 
 #include "network_test.h"
 #include "network.h"
+#include "log_upload.h"
+#include "wifi.h"
 
 /* Run the startup task directly, without a USB host or scheduler. */
 static void (*network_test_task)(void *);
@@ -54,10 +56,19 @@ network_test_log(const char *tag, const char *format, ...)
 }
 
 esp_err_t
-wifi_init(const char *ssid, const char *password)
+log_upload_init(void)
+{
+	return (ESP_OK);
+}
+
+esp_err_t
+wifi_init_backup(const char *ssid, const char *password,
+    const char *backup_ssid, const char *backup_password)
 {
 	assert(strcmp(ssid, "host-test-network") == 0);
 	assert(strcmp(password, "host-test-password") == 0);
+	assert(strcmp(backup_ssid, "host-backup-network") == 0);
+	assert(strcmp(backup_password, "host-backup-password") == 0);
 	network_test_wifi_called = true;
 	return network_test_wifi_error ? ESP_ERR_INVALID_ARG : ESP_OK;
 }

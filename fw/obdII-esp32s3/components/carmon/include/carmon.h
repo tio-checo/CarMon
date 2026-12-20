@@ -23,6 +23,11 @@
 #define CM_DPF_REJUV_INPROGRESS	0x08	/* DPF rejuvenation in progress */
 #define CM_DISPLAY_DPF_DIST	0x10	/* display DPF distance since rejuv. */
 
+/* Hardware error flags */
+#define	CM_ERR_SD		0x01	/* SD card or DLFS unavailable */
+#define	CM_ERR_EEPROM		0x02	/* EEPROM unavailable */
+#define	CM_ERR_RTC		0x04	/* RTC unavailable */
+
 /*
  * Defaults values for periodic acquisition mode.
  * Used in case EEPROM parameters are invalid.
@@ -74,6 +79,16 @@ typedef enum _cm_mode_t {
 } cm_mode_t;
 
 /* public functions */
+
+/* Set one or more hardware error flags. */
+extern void cm_error_set(unsigned int);
+
+/* Clear one or more hardware error flags. */
+extern void cm_error_clear(unsigned int);
+
+/* Return currently active hardware error flags. */
+extern unsigned int cm_error_get(void);
+
 /*
  * Initialize logging after DLFS initialization.
  * Returns 0 on success, otherwise an error from dlfs_open().

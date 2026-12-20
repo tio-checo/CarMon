@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include "test_idf.h"
 #include "rt_light.h"
+#include "carmon.h"
 #include "carmon_platform.h"
 
 static int core, gpio_level, call_order[32], calls, starts, stops;
@@ -9,6 +10,8 @@ static int red_level, green_level;
 static bool running, diag, enter_diag, leave_diag;
 static int64_t now_us;
 static alarm_cb_t alarm_callback;
+static unsigned int test_errors;
+
 int xPortGetCoreID(void) { return core; }
 int gpio_set_level(int pin, int level)
 {
@@ -32,6 +35,13 @@ esp_err_t gptimer_register_event_callbacks(gptimer_handle_t h, const gptimer_eve
 esp_err_t gptimer_enable(gptimer_handle_t h) { return 0; }
 esp_err_t gptimer_start(gptimer_handle_t h) { assert(!running); running = true; ++starts; return 0; }
 esp_err_t gptimer_stop(gptimer_handle_t h) { assert(running); running = false; ++stops; return 0; }
+
+unsigned int
+cm_error_get(void)
+{
+	return (test_errors);
+}
+
 static void
 tick(void)
 {
@@ -91,6 +101,56 @@ test_heartbeat(void)
 	assert(gpio_level && !red_level && !green_level);
 }
 
+/*
+ * An SD error overrides the external LED for 100 ms every five seconds.
+ * The active-low heartbeat on D1 must keep running throughout the flash.
+ */
+static void
+test_sd_error(void)
+{
+	int i, flashes = 0;
+
+	rtl_hb_mode(HB_MODE_FIFTY_FIFTY, 500, 0, HB_COLOR_GREEN);
+	test_errors = CM_ERR_SD;
+	for (i = 0; i < RTL_TIME_MS2RTICKS(5000); i++) {
+		int previous = gpio_level;
+
+		calls = 0;
+		tick();
+		if (previous && !gpio_level)
+			flashes++;
+		if (i < RTL_TIME_MS2RTICKS(100)) {
+			assert(red_level && !green_level);
+		} else {
+			assert(!red_level && green_level == !gpio_level);
+		}
+	}
+	assert(flashes == 10);
+
+	/* Switch to steady yellow during the second red flash. */
+	for (i = 0; i < RTL_TIME_MS2RTICKS(100); i++) {
+		if (i == RTL_TIME_MS2RTICKS(50))
+			rtl_hb_mode(HB_MODE_ON, 0, 0, HB_COLOR_YELLOW);
+		calls = 0;
+		tick();
+		assert(red_level && !green_level);
+	}
+	tick();
+	assert(!gpio_level && red_level && green_level);
+
+	/* A new error flashes immediately, even with the heartbeat off. */
+	rtl_hb_mode(HB_MODE_OFF, 0, 0, HB_COLOR_NONE);
+	test_errors = 0;
+	tick();
+	assert(gpio_level && !red_level && !green_level);
+	test_errors = CM_ERR_SD;
+	tick();
+	assert(gpio_level && red_level && !green_level);
+	test_errors = 0;
+	tick();
+	assert(gpio_level && !red_level && !green_level);
+}
+
 static int first(void) { call_order[calls++] = 1; if (enter_diag) diag = true; return 0; }
 static int second(void) { call_order[calls++] = 2; if (leave_diag) diag = false; return 0; }
 static int third(void) { call_order[calls++] = 3; return 0; }
@@ -130,6 +190,7 @@ int main(void)
     tick();
     assert(calls == 3 && call_order[2] == 3);
     test_heartbeat();
+    test_sd_error();
     assert(rtl_suspend() == 0 && !running && stops == 1);
     assert(rtl_svc_handler_disable() == 0 && stops == 1);
     puts("RTL PASS: CPU affinity, 500-us alarm, pool exhaustion, timer expiry, service order/filtering and heartbeat");

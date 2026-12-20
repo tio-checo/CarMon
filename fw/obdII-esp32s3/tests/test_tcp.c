@@ -102,6 +102,22 @@ tcp_test_receive(int fd, const unsigned char *expected, size_t length)
 }
 
 static void
+tcp_test_time(int fd)
+{
+	unsigned char timestamp[17];
+	size_t i;
+
+	/* Pd returns UTC with milliseconds even when the RTC is absent. */
+	tcp_test_send_all(fd, (const unsigned char *)"<Pd>", 4);
+	tcp_test_receive(fd, (const unsigned char *)"<P00", 4);
+	assert(recv(fd, timestamp, sizeof (timestamp), MSG_WAITALL) ==
+	    sizeof (timestamp));
+	for (i = 0; i < sizeof (timestamp); i++)
+		assert(timestamp[i] >= '0' && timestamp[i] <= '9');
+	tcp_test_receive(fd, (const unsigned char *)">", 1);
+}
+
+static void
 tcp_test_closed(int fd)
 {
 	unsigned char byte;
@@ -150,8 +166,10 @@ main(void)
 	vTaskDelay(30);
 	tcp_test_send_all(fd, (const unsigned char *)"00>", 3);
 	tcp_test_receive(fd, expected, 4);
-	tcp_test_send_all(fd, (const unsigned char *)"<><P><X><Pi000001><Pd>", sizeof ("<><P><X><Pi000001><Pd>") - 1);
+	tcp_test_send_all(fd, (const unsigned char *)"<><P><X><Pi000001><Pe01>",
+	    sizeof ("<><P><X><Pi000001><Pe01>") - 1);
 	tcp_test_receive(fd, (const unsigned char *)"<MN02><MN02><MN01><PN04><PN04>", sizeof ("<MN02><MN02><MN01><PN04><PN04>") - 1);
+	tcp_test_time(fd);
 
 	second = tcp_test_connect();
 	tcp_test_closed(second);
@@ -196,6 +214,7 @@ main(void)
 		tcp_test_closed(fd);
 	}
 	protocol_test_stop();
-	puts("TCP/RTL PASS: framed commands, FIFO wrap, EAGAIN, malformed frames and reconnect");
+	puts("TCP PASS: framed commands, FIFO wrap, EAGAIN, malformed frames "
+	    "and reconnect");
 	return 0;
 }

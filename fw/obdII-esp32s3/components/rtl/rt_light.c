@@ -17,6 +17,7 @@
 #endif
 
 #include "bt.h"
+#include "carmon.h"
 
 #ifdef KWP2K_MODULE
 #include "kwp2k.h"
@@ -35,6 +36,11 @@
 #include <time.h>
 
 /* constants */
+
+/* Hardware error indication timing. */
+#define	HB_ERR_PERIOD	RTL_TIME_MS2RTICKS(5000)
+#define	HB_ERR_FLASH	RTL_TIME_MS2RTICKS(100)
+
 #define RTL_TIMER_POOL_SIZE	16	/* # of available timers */
 #define RTL_CV_POOL_SIZE	16	/* # of available cond vars */
 #define RTL_SVC_POOL_SIZE	16	/* # of available services */
@@ -123,8 +129,9 @@ rtl_timer_svc(void)
 }
 
 /*
- * Drive active-low heartbeat LED D1 and the external
- * active-high red/green LED using the selected color.
+ * Drive active-low heartbeat LED D1 and remember its state.
+ * The external LED is updated separately to allow hardware
+ * error indication without affecting heartbeat timing.
  */
 static void
 rtl_hb_set_level(int level)
@@ -132,11 +139,50 @@ rtl_hb_set_level(int level)
 	hb_level = level;
 
 	(void) gpio_set_level(CARMON_GPIO_HEARTBEAT, level);
+}
 
-	(void) gpio_set_level(CARMON_GPIO_LED_RED,
-	    !level && (hb_color & HB_COLOR_RED));
+/*
+ * Update the external two-color LED.
+ * Hardware error indication temporarily overrides the regular
+ * heartbeat color without disturbing the heartbeat state machine.
+ */
+static void
+rtl_hb_update_color(void)
+{
+	static int err_counter;
+	static int prev_color = -1;
+	int color;
+
+	/* Determine the regular heartbeat color. */
+	color = hb_level ? HB_COLOR_NONE : hb_color;
+
+	/*
+	 * SD card error - one short red flash every five seconds.
+	 * Start flashing immediately when the error is detected.
+	 */
+	if (cm_error_get() & CM_ERR_SD) {
+		if (err_counter < HB_ERR_FLASH) {
+			color = HB_COLOR_RED;
+		}
+
+		if (++err_counter >= HB_ERR_PERIOD) {
+			err_counter = 0;
+		}
+	} else {
+		err_counter = 0;
+	}
+
+	/* Update GPIOs only when the displayed color changes. */
+	if (color == prev_color) {
+		return;
+	}
+
+	prev_color = color;
+
 	(void) gpio_set_level(CARMON_GPIO_LED_GREEN,
-	    !level && (hb_color & HB_COLOR_GREEN));
+	    (color & HB_COLOR_GREEN) != 0);
+	(void) gpio_set_level(CARMON_GPIO_LED_RED,
+	    (color & HB_COLOR_RED) != 0);
 }
 
 /*
@@ -202,6 +248,9 @@ rtl_heartbeat_svc(void)
 		}
 		break;
 	}
+
+	/* Update the external LED including error indication. */
+	rtl_hb_update_color();
 }
 
 /* public functions */

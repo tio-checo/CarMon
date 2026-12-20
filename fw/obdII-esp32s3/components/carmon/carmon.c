@@ -21,6 +21,7 @@
 
 #include "bt.h"
 #include "carmon.h"
+#include "carmon_media.h"
 #include "dlfs.h"
 #include "ee24.h"
 #include "gps.h"
@@ -35,6 +36,7 @@
 #include "esp_timer.h"
 
 #include <errno.h>
+#include <stdatomic.h>
 #include <string.h>
 #include <time.h>
 
@@ -87,6 +89,9 @@ static int64_t cm_dpf_time;
 
 /* car state - bit mask */
 static unsigned int cm_car_state;
+
+/* Hardware error flags shared between tasks and RTL. */
+static _Atomic unsigned int cm_errors;
 
 /* car state values */
 static struct {
@@ -1143,12 +1148,51 @@ cm_log_enabled(void)
 /* public functions */
 
 /*
+ * Set one or more hardware error flags.
+ */
+void
+cm_error_set(unsigned int flags)
+{
+	(void)atomic_fetch_or_explicit(&cm_errors, flags,
+	    memory_order_relaxed);
+}
+
+/*
+ * Clear one or more hardware error flags.
+ */
+void
+cm_error_clear(unsigned int flags)
+{
+	(void)atomic_fetch_and_explicit(&cm_errors, ~flags,
+	    memory_order_relaxed);
+}
+
+/*
+ * Return currently active hardware error flags.
+ */
+unsigned int
+cm_error_get(void)
+{
+	return (atomic_load_explicit(&cm_errors, memory_order_relaxed));
+}
+
+/*
  * Main service routine.
  * Called from application task context.
  */
 int
 cm_main_svc(void)
 {
+	/*
+	 * Detect media failure after successful log initialization.
+	 * The SD driver marks the media unavailable on I/O errors.
+	 */
+	if (cm_log_available && !carmon_media_present()) {
+		cm_log_available = FALSE;
+		cm_error_set(CM_ERR_SD);
+		ESP_LOGW("carmon", "SD card no longer available");
+	}
+
 	cm_dpf_time_update();
 
 	/*
@@ -1254,6 +1298,13 @@ cm_log_init(void)
 	/* Create new log file. */
 	err = dlfs_open("obd_log", O_CREAT);
 	cm_log_available = (err == 0);
+
+	/* Report unavailable media or failure to open the log. */
+	if (!cm_log_available) {
+		cm_error_set(CM_ERR_SD);
+	} else {
+		cm_error_clear(CM_ERR_SD);
+	}
 
 	/* No ECU PID logged yet. */
 	cm_ecu_pid_logged = FALSE;

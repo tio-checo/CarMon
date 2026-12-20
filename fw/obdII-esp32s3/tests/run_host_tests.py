@@ -51,11 +51,15 @@ with tempfile.TemporaryDirectory(prefix="carmon-host-tests-") as directory:
         command += [str(root/p) for p in sources]
         command += ["-o", str(exe)]
         subprocess.run(command, cwd=root, check=True)
-        if name == "network":
+        if name == "wifi":
+            for scenario in ("sta", "ap"):
+                subprocess.run([str(exe), scenario], timeout=40, check=True)
+        elif name == "network":
             for scenario in ("valid", "wifi_error", "tcp_error"):
                 result = subprocess.run([str(exe), scenario], capture_output=True,
                                         text=True, timeout=10, check=True)
                 assert "host-test-password" not in result.stdout
+                assert "host-backup-password" not in result.stdout
                 assert "Password:" not in result.stdout
                 if scenario == "valid":
                     assert "Waiting for WiFi/DHCP" in result.stdout
