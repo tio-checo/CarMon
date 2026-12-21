@@ -1,0 +1,140 @@
+Distance Between DPF Regenerations
+==================================
+
+Scope
+-----
+
+Source directory (read-only):
+/Volumes/TRANSCEND/projects/CarMon/namery/obd-log/rav4/
+
+The analysis used the continuous numbered sd1-sd6 series: 1,881 OBD logs
+covering approximately 190,379 logged km and 2,709 engine hours. Vehicle speed
+was integrated to calculate distance. No source log was modified.
+
+
+Event definition
+----------------
+
+A completed DPF regeneration was identified when all of the following were
+present:
+
+* Sustained DPFrs = 1 activity for at least two minutes.
+* DPFar started at 80 percent or higher.
+* DPFar ended at 20 percent or lower.
+* EGT11 reached at least 500 deg C.
+
+Brief DPFrs pulses shorter than 30 seconds were not allowed to establish the
+start of an episode. Interruptions of up to 20 minutes were merged into one
+regeneration episode. Testing interruption windows from 10 to 30 minutes
+changed the overall median interval by less than 0.1 km, showing that the
+result is not sensitive to the chosen merging window.
+
+Distances reported below are measured from the start of one completed
+regeneration to the start of the next one.
+
+
+Overall result
+--------------
+
+The vehicle typically regenerates every 100-120 km. Across the entire numbered
+log history, 1,561 completed regeneration events produced 1,555 usable
+start-to-start intervals.
+
+Dataset                  Intervals   P10     Median   Mean    P90
+----------------------   ---------   ------  ------   ------  ------
+Entire history              1,555    100 km  117 km   121 km  139 km
+New DPF, 2024-2026             453     97 km  109.5 km 113 km  129 km
+
+The few very long intervals are likely to include an unlogged or undetected
+event. Percentiles and medians are therefore more representative than the
+absolute minimum and maximum.
+
+
+New DPF annual results
+----------------------
+
+The new filter was installed in January 2024. Its annual regeneration spacing
+is:
+
+Year    Intervals   P10     Median     Mean      P90
+----    ---------   ------  --------   --------  ------
+2024       191       98 km   110.2 km   112.2 km  129 km
+2025       171       97 km   111.4 km   115.1 km  132 km
+2026        67       93 km   104.4 km   109.6 km  124 km
+
+Some logs have invalid 1970 timestamps and therefore are not assigned to a
+calendar year, but they remain included in the complete new-DPF result because
+their numbered sd6 sequence and integrated distance are valid.
+
+The most recent 20 completed cycles have a median close to 101 km. In the
+August 2, 2026 log, the two relevant intervals were approximately 97 and
+101 km.
+
+
+Regeneration duration and distance
+----------------------------------
+
+Recent completed regenerations usually contain approximately six minutes of
+active DPFrs status and cover about 10 km while active. Some regenerations are
+interrupted and resume later; those phases are treated as one episode.
+
+With a current start-to-start interval of approximately 100-110 km, the
+non-regenerating distance from the end of one event to the beginning of the
+next is normally about 90-100 km.
+
+
+Historical trend
+----------------
+
+Selected annual median start-to-start intervals are:
+
+Year    Median interval
+----    ---------------
+2016       122.9 km
+2017       119.9 km
+2018       120.0 km
+2019       120.2 km
+2020       125.8 km
+2021       125.8 km
+2022       121.5 km
+2023       113.0 km
+2024       110.2 km
+2025       111.4 km
+2026       104.4 km
+
+The regeneration interval shortened during 2023 and did not increase after
+the DPF was replaced:
+
+* Old DPF in 2023: median approximately 113 km.
+* New DPF in 2024: median approximately 110 km.
+
+This indicates that regeneration timing is controlled mainly by the ECU's
+modeled soot accumulation, engine soot production, and operating conditions,
+rather than permanent ash restriction or DPF differential pressure alone.
+
+
+Assessment
+----------
+
+There is a modest shortening of the interval in 2026, approximately 5-6
+percent compared with 2024-2025. It is not currently a dramatic change. The
+new DPF's low-soot, flow-normalized differential-pressure baseline remains
+essentially flat, while regenerations continue to reduce DPFar from near
+100 percent to near zero and reach appropriate exhaust temperatures.
+
+The shorter 2026 interval therefore does not presently look like DPF blockage.
+It may reflect driving conditions, seasonal effects, or changes in modeled
+soot production. Because 2026 is incomplete and contains several logs with
+invalid dates, its annual value should be updated when more data are available.
+
+For this vehicle's established history, investigation would be appropriate if:
+
+* The rolling median falls below approximately 80-90 km.
+* Many completed cycles occur less than 70 km apart.
+* Regenerations no longer reduce DPFar close to zero.
+* Active regenerations become substantially longer or repeatedly interrupted.
+* Shorter intervals are accompanied by increasing low-soot DPFdp readings.
+
+Current conclusion: approximately 100-110 km between regeneration starts is
+slightly below the long-term historical median but remains consistent, and the
+regenerations appear to complete successfully.

@@ -1,0 +1,184 @@
+Exhaust Gas Temperature During DPF Regeneration
+================================================
+
+Scope
+-----
+
+Source directory (read-only):
+/Volumes/TRANSCEND/projects/CarMon/namery/obd-log/rav4/
+
+The analysis used the continuous numbered sd1-sd6 history: 1,881 OBD logs
+covering approximately 190,379 logged km and 2,709 engine hours. It includes
+1,561 verified completed DPF regenerations and approximately 867,000 active-
+regeneration temperature samples. No source log was modified.
+
+A completed regeneration required sustained DPFrs activity for at least two
+minutes, DPFar falling from at least 80 percent to at most 20 percent, and
+EGT11 reaching at least 500 deg C. Brief status pulses were excluded and
+interruptions of up to 20 minutes were merged into a single episode.
+
+
+Overall result
+--------------
+
+DPF regenerations generally operate around 520-560 deg C, with typical event
+peaks around 615-645 deg C. The temperature behavior looks controlled and is
+sufficient to complete the modeled soot reduction.
+
+Temperature distribution across active regeneration samples:
+
+Statistic                  EGT11       EGT12
+-----------------------    --------    --------
+10th percentile             223 C       213 C
+25th percentile             441 C       419 C
+Median                      526 C       514 C
+75th percentile             577 C       555 C
+90th percentile             616 C       587 C
+95th percentile             635 C       605 C
+99th percentile             664 C       636 C
+Highest recorded            729 C       691 C
+
+The low 10th-percentile values represent the temperature-ramp portion after
+DPFrs becomes active and interrupted regeneration phases, rather than the
+temperature required for sustained soot oxidation.
+
+For comparison, during normal warm-engine operation at MAF 20-120 g/s:
+
+                         EGT11       EGT12
+--------------------     --------    --------
+10th percentile           216 C       199 C
+Median                    319 C       298 C
+90th percentile           390 C       364 C
+
+Regeneration therefore raises the typical exhaust temperature by approximately
+200-220 deg C.
+
+
+Typical completed regeneration
+------------------------------
+
+Measurement                  Median       90th percentile
+-------------------------    ----------   ----------------
+Active duration                7.1 min          17.0 min
+Distance while active         10.5 km           18.8 km
+EGT11 at start                 330 C             396 C
+EGT11 at end                   601 C             664 C
+EGT11 median during event      556 C             597 C
+EGT11 maximum                  645 C             688 C
+EGT12 at start                 304 C             364 C
+EGT12 at end                   592 C             644 C
+EGT12 median during event      540 C             587 C
+EGT12 maximum                  614 C             653 C
+
+The ECU normally activates regeneration while temperatures are still around
+300-350 deg C. Temperature rises during the event, and DPFrs often becomes
+inactive while both sensors remain close to 600 deg C.
+
+
+Time above temperature thresholds
+---------------------------------
+
+Threshold       EGT11 time above       EGT12 time above
+---------       ----------------       ----------------
+400 C                  78.6%                   76.5%
+450 C                  73.8%                   71.3%
+500 C                  60.6%                   57.2%
+550 C                  38.1%                   27.8%
+600 C                  15.0%                    6.1%
+650 C                   2.3%                    0.34%
+700 C                   0.003%                  0.0%
+
+Temperatures above 650 deg C are normally brief. EGT11 exceeded 700 deg C for
+only about 27 seconds across the complete analyzed history. EGT12 never
+exceeded 700 deg C in the sampled records.
+
+
+Relationship between EGT11 and EGT12
+------------------------------------
+
+During regeneration, the median EGT11 minus EGT12 difference is +18 deg C.
+The middle 50 percent of samples range from EGT11 being 18 deg C cooler to
+52 deg C hotter than EGT12. The 10th-to-90th-percentile range is approximately
+-58 to +91 deg C.
+
+EGT11 is therefore usually hotter, but EGT12 can become hotter in some phases.
+This is compatible with heat being released between the two sensor locations.
+Rapid engine-load and gas-flow changes can produce much larger transient
+differences, so event medians are more diagnostically useful than isolated
+samples.
+
+
+Trend before and after DPF replacement
+--------------------------------------
+
+Year and DPF       Events   Sample median     Median event peak   Median duration
+                              EGT11/EGT12         EGT11/EGT12
+----------------   ------   ---------------   -----------------   ---------------
+2023, old DPF        132       523/526 C          612/623 C           6.8 min
+2024, new DPF        191       565/519 C          653/601 C           7.6 min
+2025                 171       560/523 C          664/618 C           6.0 min
+2026                  67       547/534 C          664/633 C           4.8 min
+
+Percentage of active regeneration time above 600 deg C:
+
+Year       EGT11       EGT12
+----       -----       -----
+2023        8.2%        8.5%
+2024       24.8%        5.0%
+2025       25.2%        9.0%
+2026       21.9%       13.7%
+
+In 2026, EGT12 heats more strongly and the median active duration is shorter.
+EGT11 event peaks remain stable. This suggests faster temperature development
+or stronger heat release near the second sensor, but both sensors remain
+within their historical regeneration ranges. Since 2026 is incomplete and
+contains some invalid file dates, this trend should be updated as more logs
+become available.
+
+
+Latest regeneration events
+--------------------------
+
+The newest log is:
+
+/Volumes/TRANSCEND/projects/CarMon/namery/obd-log/rav4/sd6/txt/
+obd-329-20260802-052945.txt
+
+First completed regeneration:
+
+* Active duration: 4.0 minutes.
+* Active distance: 8.4 km.
+* EGT11 median/maximum: 531/618 deg C.
+* EGT12 median/maximum: 571/649 deg C.
+* DPFar reduction: 100 percent to 0 percent.
+
+Second completed regeneration:
+
+* Active duration: 10.5 minutes across several active phases.
+* Active distance: 7.2 km.
+* EGT11 median/maximum: 524/686 deg C.
+* EGT12 median/maximum: 487/616 deg C.
+* DPFar reduction: 100 percent to 2 percent.
+
+Both events reached effective temperatures and removed nearly all modeled
+soot. The first event had EGT12 hotter than EGT11 for much of the regeneration;
+the second had the opposite temperature relationship. This illustrates why
+both sensors and the full event history should be considered.
+
+
+Assessment
+----------
+
+The regeneration thermal behavior appears effective and controlled:
+
+* Typical active temperature is approximately 520-560 deg C.
+* Typical event maxima are approximately 615-645 deg C.
+* High-temperature exposure above 650 deg C is brief.
+* EGT12 has never recorded 700 deg C in a completed regeneration.
+* DPFar normally falls from around 100 percent to around zero.
+* There is no evidence of chronically low regeneration temperature.
+* There is no evidence of sustained uncontrolled extreme temperature.
+
+The gradual increase in EGT12 event peaks and the shorter 2026 regeneration
+duration are worth monitoring, but they currently accompany successful soot
+reduction rather than an apparent failure condition.

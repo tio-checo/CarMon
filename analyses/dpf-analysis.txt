@@ -1,0 +1,226 @@
+DPF Differential Pressure Analysis
+==================================
+
+Scope
+-----
+
+Source directory (read-only):
+/Volumes/TRANSCEND/projects/CarMon/namery/obd-log/rav4/
+
+All 1,911 OBD text logs were examined. The dataset totals approximately
+11.35 GiB, covers 2015 through August 2026, and includes seven compatible
+log schemas. Approximately 10.1 million systematically sampled records were
+used for the statistical analysis. No source files were modified.
+
+DPFdp represents DPF differential pressure in kPa. The project decodes PID EF
+using:
+
+    pressure_kPa = (raw_value - 1280) / 256
+
+The definition is located in:
+sw/app/android/ObdLogger/res/xml/probes_obd.xml
+
+
+Conclusion
+----------
+
+The current DPF differential pressure looks normal and stable. The logs show
+a heavily increasing restriction through 2023, followed by an abrupt
+improvement in January 2024. This is consistent with DPF cleaning or
+replacement, or possibly related differential-pressure sensor/hose work.
+
+There is no present evidence of a clogged DPF. Since 2024, the pressure has
+been low, increases coherently with exhaust flow and soot loading, and reacts
+normally during regeneration.
+
+
+Long-term trend
+---------------
+
+Differential pressure must be compared at similar exhaust flow. A raw maximum
+cannot be interpreted on its own because pressure naturally rises strongly
+with RPM, engine load, exhaust temperature, and mass airflow.
+
+The following values are median DPFdp readings in kPa. Samples were restricted
+to a running, warm engine (coolant temperature at least 70 deg C) and grouped
+by MAF airflow range:
+
+Year    MAF 20-30    MAF 40-60    MAF 60-80    MAF 80-120
+        g/s          g/s          g/s          g/s
+----    ---------    ---------    ---------    ----------
+2015       1.2          2.2          3.1           4.1
+2018       1.7          3.4          4.7           6.4
+2020       2.4          5.1          7.1           9.7
+2022       2.8          6.2          8.6          11.3
+2023       3.7          7.8         10.6          14.3
+2024       1.3          2.4          3.2           4.4
+2025       1.2          1.9          2.6           3.6
+2026       1.2          2.2          2.9           3.9
+
+By 2023, flow-normalized pressure was approximately 3 to 3.5 times its 2015
+level. The increase appears consistently in every airflow range, which is
+strong evidence of progressively increasing DPF restriction rather than a
+change in driving style or isolated high-load events.
+
+
+January 2024 discontinuity
+--------------------------
+
+The clearest change occurs at the transition from the sd5 to sd6 log series:
+
+Log                         20-30    40-60    60-80    80-120 g/s
+-------------------------   -----    -----    -----    ----------
+2024-01-07, sd6/001          7.9     15.7     21.1        27.6
+2024-01-21, sd6/003          1.3      2.1      3.3         3.4
+
+The intervening sd6/002 file has an invalid 1970 timestamp, but it already
+contains the low-pressure behavior. Assuming the file sequence is
+chronological, the change probably occurred between January 7 and January 21,
+2024.
+
+The engine-off pressure reading remained approximately 0.4 to 0.6 kPa across
+this boundary. A simple pressure-sensor zero-offset change therefore cannot
+explain the approximately 80 to 90 percent reduction under flow. DPF cleaning
+or replacement is the strongest interpretation. A change to the sensor gain
+or pressure hoses cannot be completely excluded without maintenance records
+or comparison against an external manometer.
+
+
+Current condition
+-----------------
+
+In the newest log:
+
+/Volumes/TRANSCEND/projects/CarMon/namery/obd-log/rav4/sd6/txt/
+obd-329-20260802-052945.txt
+
+normal, non-regeneration DPFdp readings were:
+
+MAF range       Median       90th percentile
+---------       ------       ----------------
+20-30 g/s       1.3 kPa           2.3 kPa
+40-60 g/s       2.4 kPa           3.7 kPa
+60-80 g/s       3.1 kPa           4.6 kPa
+80-120 g/s      4.3 kPa           6.3 kPa
+
+These values include an approximately +0.6 kPa stationary sensor offset. They
+are close to the original 2015 baseline and far below the 2023 restriction.
+After subtracting the typical stationary offset, the approximate median net
+pressure drops are 0.7, 1.8, 2.5, and 3.7 kPa for the four airflow ranges.
+
+
+Regeneration behavior
+---------------------
+
+The newest log contains successful active regeneration behavior:
+
+* EGT11 reached approximately 686 deg C.
+* One sustained event reduced DPFar from 100 percent to 0 percent.
+* Another sustained event reduced DPFar from approximately 56 percent to
+  8 percent.
+* DPFdp was higher during active regeneration at the same MAF, which is
+  expected because the hotter exhaust occupies more volume.
+
+Pressure also increases predictably with airflow and soot loading. This makes
+a disconnected pressure hose or completely non-responsive sensor unlikely.
+
+For example, in 2023 at MAF 30-40 g/s, median pressure increased from about
+3.7 kPa at DPFar 0-20 percent to 7.4 kPa at DPFar 80-100 percent. Following
+the January 2024 change, equivalent values became much lower while retaining
+the expected relationship with soot loading.
+
+
+Interpretation and limitations
+------------------------------
+
+* There is no universal safe DPFdp threshold independent of engine operating
+  point. Comparisons should be made at a specified RPM/load or, preferably,
+  at a comparable exhaust mass flow and temperature.
+
+* A high instantaneous pressure under full load is not necessarily abnormal.
+  The largest sampled value was 45.2 kPa at approximately 3,684 RPM,
+  132 g/s MAF, and 100 percent calculated load in August 2023. The matched-flow
+  medians and percentiles are more diagnostically useful.
+
+* The sensor has a persistent positive engine-off reading, normally about
+  0.3 to 0.6 kPa depending on the period. Per-trip key-on/engine-off pressure
+  should be subtracted when estimating the filter-only pressure drop.
+
+* Very low pressure alone cannot prove that the filter substrate is intact.
+  A cracked, removed, or unusually porous filter can also produce low
+  pressure. In this dataset, however, the smooth response to airflow and soot
+  loading and the recorded regeneration cycles support normal sensor and DPF
+  behavior.
+
+* If a definitive physical diagnosis is required, compare the ECU sensor with
+  an external differential manometer, inspect both pressure hoses, and use the
+  Toyota workshop test conditions for the exact engine and DPF assembly.
+
+Overall assessment: the DPF became progressively and substantially restricted
+through 2023, apparently received effective service between January 7 and
+January 21, 2024, and currently shows low and coherent differential pressure
+with effective regeneration.
+
+
+Estimated remaining service life
+--------------------------------
+
+The January 2024 discontinuity has been confirmed as installation of a new
+DPF. Based on its behavior through August 2026, replacement is not expected
+soon. Assuming similar annual mileage, driving patterns, engine condition, and
+oil consumption, a reasonable forecast is another 5 to 8 years, approximately
+2031 to 2035, with about 2033 as a cautious midpoint.
+
+Since January 2024, the new DPF has accumulated approximately 51,000 logged km
+and 654 engine hours. Its low-soot, non-regeneration pressure baseline remains
+essentially flat:
+
+MAF range       2024       2025       2026
+---------       ----       ----       ----
+30-40 g/s       1.3        1.3        1.3 kPa
+40-60 g/s       1.8        1.6        1.7 kPa
+60-80 g/s       2.2        2.1        2.3 kPa
+80-120 g/s      3.1        2.8        3.2 kPa
+
+These values use samples with a warm engine, DPFar below 20 percent, and no
+active regeneration. Controlling EGT12 to 200-350 deg C produces the same
+conclusion: no statistically meaningful permanent-restriction increase is
+currently measurable. Robust monthly slopes were effectively 0.0 kPa/year at
+the logger's 0.1 kPa resolution.
+
+The old DPF accumulated at least approximately 145,000 logged km and 2,112
+engine hours during the analyzed 2015-2024 period before replacement. Simply
+matching that recorded exposure gives a conservative remaining estimate of
+about 94,000 km. At the present logged usage of approximately 20,000 km/year,
+this corresponds to roughly five more years.
+
+Extrapolating the old DPF's flow-normalized pressure-growth curve gives a less
+conservative estimate of approximately 140,000-160,000 additional km, or seven
+to eight years at the present driving rate. The old DPF may also have had
+substantial use before logging began, so its complete physical lifetime was
+probably longer than the 145,000 km directly visible in these logs.
+
+A practical forecast is therefore:
+
+* Conservative exposure-based estimate: around 2031-2032.
+* Pressure-trend estimate: around 2033-2035.
+* Working midpoint for planning: approximately 2033.
+
+The forecast should be updated yearly or every approximately 20,000 km. Useful
+warning levels for sustained low-soot, non-regeneration median pressure are:
+
+MAF range       Current baseline       Investigate around
+---------       ----------------       ------------------
+30-40 g/s          1.3 kPa                2.5-3.0 kPa
+40-60 g/s          1.7 kPa                3.5-4.0 kPa
+60-80 g/s          2.3 kPa                5.0-6.0 kPa
+80-120 g/s         3.2 kPa                7.0-8.0 kPa
+
+For comparison, the old filter's 2023 low-soot medians were approximately
+3.7, 5.3, 7.3, and 10.1 kPa in these respective airflow ranges.
+
+This is not a fixed replacement schedule. Life can be shortened by increased
+oil consumption and ash production, unsuccessful regenerations, frequent
+short trips, injector or EGR problems, or sensor/hose faults. Conversely,
+professional off-car ash cleaning may extend service life and avoid immediate
+replacement when permanent restriction eventually becomes significant.

@@ -1,0 +1,179 @@
+CALCULATED ENGINE LOAD AT IDLE: LONG-TERM ANALYSIS
+==================================================
+
+Analysis date: 2026-08-06
+Source: /Volumes/TRANSCEND/projects/CarMon/namery/obd-log/rav4/*.txt
+Canonical history used: sd1 through sd6, 1,881 logs, 99,602,432 rows
+Reproducible analyzer: obd_idle_load_analysis.c
+
+
+Conclusion
+----------
+
+There is no continuing or monotonic increase in calculated engine load at
+idle. The current 2026 baseline is stable and slightly lower than in
+2023-2025. Most of the apparent yearly variation is explained by season,
+intake temperature, and unrecorded accessory loads rather than progressive
+engine deterioration.
+
+
+Parameter definition
+--------------------
+
+LOAD is standard OBD PID 04, Calculated Engine Load. CarMon converts the raw
+byte using:
+
+  LOAD [%] = 100 * raw / 255
+
+The implementation is documented in:
+
+  fw/common/Include/obd.h
+  sw/app/android/ObdLogger/res/xml/probes_obd.xml
+
+Calculated load is an ECU-derived operating value. At idle it is not a direct
+measurement of mechanical wear, friction, compression, or injector condition.
+
+
+Method
+------
+
+The analysis selected samples meeting these conditions:
+
+* Coolant temperature at least 80 deg C.
+* Engine speed between 650 and 950 RPM.
+* Vehicle speed no more than 1 km/h.
+* DPF regeneration inactive.
+* GASd within the observed no-pedal range; its idle baseline is near 16 in
+  these logs rather than zero.
+* The first 15 seconds of every stationary idle period were excluded.
+* Data were subsampled at one sample per second.
+
+The program also calculated a tighter 780-820 RPM cohort and yearly cohorts
+matched by intake-air temperature. Auxiliary means for RPM, MAF, rail
+pressure, voltage, intake temperature, and DPF differential pressure were
+recorded to identify changing operating conditions.
+
+
+Yearly results
+--------------
+
+  Year   Mean load   Median   Central 90% range
+  ----   ---------   ------   -----------------
+  2015      16.8%      16%         13-23%
+  2016      19.3%      16%         13-37%
+  2017      20.3%      18%         13-38%
+  2018      25.6%      21%         13-42%
+  2019      17.6%      16%         13-31%
+  2020      21.0%      20%         14-36%
+  2021      22.4%      21%         14-39%
+  2022      26.3%      24%         15-42%
+  2023      23.1%      22%         15-39%
+  2024      23.1%      22%         14-34%
+  2025      22.6%      20%         13-38%
+  2026      20.8%      20%         14-31%
+
+The sequence is not monotonic. There were elevated periods in 2018 and 2022,
+followed by lower values. The 2026 median is 20%, compared with 22% in
+2023-2024 and 20% in 2025.
+
+For 2026, calculated load was at least 30% during 7.9% of stable-idle samples,
+at least 40% during 0.9%, and at least 50% during only 0.15%. Across 142 usable
+idle episodes, the central half of episode medians was approximately 17-26%,
+with a median of 20%.
+
+
+Seasonal effect
+---------------
+
+Season and intake temperature have a strong effect on the raw annual values.
+An especially clear example appears in 2025:
+
+  Period          Median LOAD   Mean intake temperature
+  -------------   -----------   -----------------------
+  January              15%              12.9 deg C
+  July                 32%              44.8 deg C
+  November              16%              14.7 deg C
+
+Other years show the same broad pattern: winter idle values are normally in
+the mid-to-high teens, while hot summer periods frequently reach the low or
+upper twenties. Air-conditioning compressor demand, cooling fans, and charging
+loads are plausible contributors, but their individual states are not present
+in the logs.
+
+
+Temperature-matched comparison
+------------------------------
+
+Median calculated load after matching intake-air-temperature ranges:
+
+  Intake-air range     2023   2024   2025   2026
+  ----------------     ----   ----   ----   ----
+  15-25 deg C           18%    18%    17%    16%
+  25-35 deg C           22%    22%    21%    22%
+
+The 15-25 deg C baseline has decreased slightly since 2023. The 25-35 deg C
+baseline is effectively unchanged. This comparison provides no evidence of a
+progressively increasing idle load after 2024.
+
+Some older temperature-matched values were higher, particularly in 2022, but
+they subsequently decreased. Because air-conditioning, gear selection,
+electrical consumers, steering input, and cooling-fan state are not logged,
+the remaining differences cannot be assigned to internal engine drag.
+
+
+Operating-condition checks
+--------------------------
+
+Mean idle speed remained extremely stable at approximately 800 RPM throughout
+the history. Mean rail pressure was also stable, generally close to 40 MPa.
+Therefore, the long-term LOAD variation was not caused by a changed idle-speed
+or rail-pressure target.
+
+MAF varies substantially with intake temperature and air density, especially
+between winter and summer, so raw MAF differences should not be interpreted as
+a direct change in engine condition without temperature normalization.
+
+
+Relationship with DPF replacement
+---------------------------------
+
+Mean warm-idle DPF differential pressure changed as follows:
+
+  2023: approximately 1.39 kPa
+  2024: approximately 0.78 kPa
+  2025: approximately 0.72 kPa
+  2026: approximately 0.70 kPa
+
+The large DPFdp improvement after DPF replacement did not cause an equally
+large step change in calculated idle load: the median LOAD was 22% in both
+2023 and 2024. DPF restriction therefore does not appear to have been the
+principal determinant of this parameter. The continuing low idle DPFdp is,
+however, consistent with the replacement filter remaining unrestricted.
+
+
+Interpretation and monitoring
+-----------------------------
+
+The current idle calculated-load behavior looks normal relative to this
+vehicle's own history. There is no present evidence from LOAD of increasing
+engine friction or a worsening mechanical condition.
+
+Important influences not explicitly recorded include:
+
+* Air-conditioning compressor operation.
+* Radiator and condenser fan operation.
+* Alternator and battery-charging demand.
+* Lights, heated windows, and other electrical consumers.
+* Transmission or clutch state.
+* Steering input and other accessory loads.
+
+For the cleanest future comparison, record several minutes with the engine
+fully warm, DPF regeneration inactive, transmission in neutral or park, wheels
+straight, and air conditioning, lights, rear-window heating, and other major
+consumers switched off. Compare results at similar intake temperatures.
+
+A sustained temperature-matched increase of roughly 5-7 percentage points
+over the present baseline would justify investigating accessory drag,
+alternator loading, cooling-fan operation, air-path/EGR behavior, and cylinder
+balance. Isolated peaks or hot-weather increases are not sufficient evidence
+of engine deterioration.

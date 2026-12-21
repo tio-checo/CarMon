@@ -1,0 +1,230 @@
+INJECTOR FEEDBACK CORRECTION ANALYSIS
+=====================================
+
+Analysis date: 2026-08-05
+Source: /Volumes/TRANSCEND/projects/CarMon/namery/obd-log/rav4/*.txt
+Canonical history used: sd1 through sd6, 1,881 logs, 99,602,432 rows
+
+
+Conclusion
+----------
+
+The current logs do not indicate that any injector needs replacement.
+Cylinder 3 deserves continued monitoring, but its recent behavior is much
+better than its early-2026 and 2021-2023 history. The data do not show a
+progressive current deterioration.
+
+
+Method
+------
+
+For comparison with Toyota's diagnostic hot-idle condition, samples were
+selected using these conditions:
+
+* Coolant temperature at least 80 deg C.
+* Engine speed between 650 and 950 RPM.
+* Vehicle speed no more than 1 km/h.
+* DPF regeneration inactive.
+* GASd within the observed no-pedal range (its idle baseline is near 16,
+  rather than zero, in these logs).
+* The first 15 seconds after stopping were excluded.
+* Data were subsampled at one sample per second.
+
+This produced 3,947 seconds, approximately 66 minutes, of stable warm-idle
+data for 2026.
+
+The CarMon decoder reads Toyota PID 0xAD and calculates each Inj value as the
+corresponding raw byte minus 64. The project labels these values as unitless,
+although the observed scale is compatible with Toyota's Injection Feedback
+Value in mm3/stroke:
+
+  sw/app/android/ObdLogger/src/cz/tio/android/obdlogger/Probe.java
+  fw/common/Include/obd.h
+
+A simultaneous Techstream reading would be needed to prove conclusively that
+one logged integer count corresponds to one mm3/stroke.
+
+
+Meaning of the corrections
+--------------------------
+
+Toyota documentation describes a positive correction as compensation for a
+cylinder whose combustion contribution is relatively weak. A negative
+correction compensates for relatively excessive combustion contribution.
+
+Depending on the applicable calibration, approximately -3 to +3 or -3.5 to
++3.5 mm3/stroke is the fully warmed idle reference range. The comparison in
+this analysis conservatively treats logged values outside -3 to +3 as worth
+noting.
+
+The corrections are cylinder-balance values, not direct measurements of
+injector flow. An out-of-range value can also be produced by:
+
+* Low cylinder compression.
+* Incorrect injector compensation coding or learning.
+* Compensation for another malfunctioning cylinder.
+* Fuel pressure or other combustion-condition problems.
+
+Consequently, a negative correction does not by itself prove that the
+injector on that cylinder is over-fuelling, nor does a positive correction
+prove that its nozzle is restricted.
+
+Toyota repair-manual procedure:
+
+  https://toyota-corolla.ru/rm04f1ru/repair2/html/contents/rm000000w0d010x.html
+
+
+Current results
+---------------
+
+Stable warm idle in 2026:
+
+  Cylinder   Mean    Median   Central 90% range   Time outside +/-3
+  --------   -----   ------   -----------------   -----------------
+  Inj1       -0.15      0          -2 to +3              0.6%
+  Inj2       +0.68     +1          -2 to +3              2.7%
+  Inj3       -1.76     -2          -4 to +1             12.4%
+  Inj4       -0.67     -1          -2 to +1              0.5%
+
+Cylinder 3 is receiving less commanded fuel than the others on average. Its
+median remains within the reference interval, although it occasionally falls
+to -4 or -5. No 2026 stable-idle cylinder exceeded an absolute correction of
+5 counts.
+
+The four corrections have a median sum near -2 rather than exactly zero. This
+is consistent with the values being logged only as whole integers: individual
+rounding or truncation prevents the displayed values from summing precisely
+to zero.
+
+
+Recent 2026 trend
+-----------------
+
+Mean values during stable warm idle:
+
+  Period                     Inj1    Inj2    Inj3    Inj4
+  ------------------------   -----   -----   -----   -----
+  January                    -0.38   +1.91   -2.80   -0.56
+  February                   -1.52   +1.73   -2.14    0.00
+  March                      +1.46   +0.35   -2.30   -1.32
+  May (only 109 seconds)     -0.06   +1.64   -3.69   +0.06
+  June                       -0.78   +0.76   -0.95   -0.94
+  July                       -0.64   -1.00   -0.35   -0.07
+  Latest stable-idle values  -1      +1      -1      -1
+
+The 2026 annual mean for Inj3 is pulled downward by January and one short May
+period. During June and July, none of the four corrections spent meaningful
+time beyond +/-3. The final warm-idle period in the 2026-08-02 log ended at
+-1, +1, -1, -1, a well-balanced result.
+
+The conspicuous -7, -1, +5, +1 combination earlier in the latest log occurred
+during DPF regeneration. It should not be judged against the normal hot-idle
+specification.
+
+
+Long-term trend
+---------------
+
+The following means use stable warm-idle data after the first 15 seconds of
+each stationary period:
+
+  Year   Inj1    Inj2    Inj3    Inj4    Any cylinder outside +/-3
+  ----   -----   -----   -----   -----   ---------------------------
+  2021   +2.79   +0.83   -3.18   -2.35             64%
+  2022   +2.29   +1.62   -3.46   -2.34             64%
+  2023   +1.05   +1.10   -2.71   -1.31             29%
+  2024   -0.19   +0.62   -1.50   -0.80              7.8%
+  2025   +0.11   -0.28   -1.45   -0.25              1.2%
+  2026   -0.15   +0.68   -1.76   -0.67             13.6%
+
+There was considerable cylinder imbalance during 2021-2022. The balance
+improved in 2023 and changed sharply around the January 2024 DPF service.
+
+A replacement DPF alone should not directly reset cylinder-balance behavior.
+Possible explanations include cleared ECU learning, other fuel-system work,
+changed operating conditions, or a combination of these. The improvement was
+still present in 2025, so it was not merely a very short transient after the
+service. If the injectors were not changed or serviced, their later improvement
+also demonstrates why the old feedback values should not be interpreted as
+proof of irreversible injector wear.
+
+
+Diagnostic limitations
+----------------------
+
+Normal feedback corrections do not exclude all injector faults. In
+particular, these logs cannot directly diagnose:
+
+* Excessive injector return or leak-off.
+* A common restriction or deposit affecting all four injectors similarly.
+* Spray-pattern quality.
+* Injector leakage while the engine is stopped.
+* Cylinder compression.
+
+The logs also do not identify whether the air conditioner and every electrical
+accessory were off. Toyota specifies a fully warmed engine with accessories
+off for the controlled reference test, so some remaining variability can be
+caused by operating conditions.
+
+
+Recommended follow-up
+---------------------
+
+No injector replacement is justified by these correction logs alone.
+Cylinder 3 should be monitored, but the June, July and latest readings are
+reassuring.
+
+If rough idle, hard starting, smoke or abnormal knocking develops, record a
+controlled five-minute test with:
+
+* Engine fully warmed.
+* DPF regeneration inactive.
+* Transmission in neutral or park.
+* Air conditioner, lights and other electrical loads off.
+* Stable idle without accelerator input.
+
+If the same cylinder then remains at +4 or higher, or -4 or lower, across
+multiple tests, confirm the result using Techstream injection feedback,
+injection volume and cylinder fuel-cut power balance. Injector return-flow and
+cylinder-compression tests should be performed before condemning an injector.
+
+
+Sum of the four injector corrections
+------------------------------------
+
+The combined value Inj1 + Inj2 + Inj3 + Inj4 was also examined for stable
+warm-idle samples. It is remarkably consistent across the history:
+
+  Year   Mean four-cylinder sum   Median   Central 90% range
+  ----   ----------------------   ------   -----------------
+  2021            -1.92             -2          -3 to -1
+  2022            -1.89             -2          -3 to -1
+  2023            -1.86             -2          -3 to -1
+  2024            -1.88             -2          -3 to -1
+  2025            -1.87             -2          -3 to -1
+  2026            -1.90             -2          -3 to -1
+
+Toyota's control strategy attempts to keep the average correction for the
+four cylinders near zero. The consistent logged sum near -2 is most plausibly
+an effect of the CarMon parameter's integer quantization rather than evidence
+of a system-wide injection bias.
+
+CarMon stores each correction as a whole signed integer using raw byte minus
+64. If the underlying fractional values are truncated rather than rounded,
+an average quantization error near -0.5 per cylinder naturally produces a
+four-cylinder sum near -2. The sum remains almost unchanged despite large
+changes in the individual cylinder pattern between 2021 and 2026, which is
+additional evidence that this offset belongs to the representation rather
+than injector condition.
+
+Consequences for interpretation:
+
+* A sum of approximately -2 should be treated as normal for these logs.
+* It does not indicate that all four injectors collectively under-fuel or
+  over-fuel.
+* Relative differences between cylinders are substantially more informative
+  than the integer sum.
+* The old positive Inj1/Inj2 and negative Inj3/Inj4 pattern represented a real
+  balance difference even though its total was still approximately -2.
+* A recent tuple such as -1, +1, -1, -1 is well balanced and also has the
+  expected quantized sum of -2.

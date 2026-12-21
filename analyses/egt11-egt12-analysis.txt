@@ -1,0 +1,151 @@
+EGT11–EGT12 TEMPERATURE RELATIONSHIP DURING DPF REGENERATION
+================================================================
+
+Analysis date: 2026-08-05
+Source: /Volumes/TRANSCEND/projects/CarMon/namery/obd-log/rav4/*.txt
+
+Conclusion
+----------
+
+The EGT12-over-EGT11 behavior is real, frequently sustained, and most
+consistent with heat being generated or retained inside the catalyst/DPF
+assembly. It is not explained by the logger reading the two temperatures at
+different times.
+
+
+What the logs show
+------------------
+
+During verified DPF regenerations:
+
+* EGT12 exceeded EGT11 in approximately 35% of all samples.
+* EGT12 exceeded EGT11 by more than 10 deg C in approximately 29% of samples.
+* EGT12 exceeded EGT11 by more than 25 deg C in approximately 22% of samples.
+* EGT12 exceeded EGT11 by more than 50 deg C in approximately 12% of samples.
+* The overall median difference was EGT12-EGT11 = -18 deg C. Thus EGT11 was
+  normally hotter overall, but EGT12 dominance was common in particular
+  phases of regeneration.
+
+Relationship with regeneration progress:
+
+  Regeneration phase   EGT12 hotter   EGT12 > EGT11+25 C   Median EGT12-EGT11
+  ------------------   ------------   -------------------   -------------------
+  First 10%                  11%                4%                 -42 C
+  Middle                 38-41%            23-25%            approximately -12 C
+  Last 20%               43-44%               29%            approximately -10 C
+
+Relationship with reported DPFar soot level:
+
+  DPFar range           EGT12 hotter   EGT12 > EGT11+25 C   Median EGT12-EGT11
+  -----------           ------------   -------------------   -------------------
+  80-100%                    20%                9%                 -32 C
+  60-80%                     37%               21%                 -15 C
+  40-60%                     39%               24%                 -14 C
+  20-40%                     44%               29%                  -9 C
+  0-20%                      45%               30%                  -7 C
+
+EGT12 therefore becomes progressively more likely to exceed EGT11 late in a
+regeneration, especially as DPFar approaches zero.
+
+
+Probable physical explanation
+-----------------------------
+
+1. Exothermic oxidation inside the aftertreatment assembly
+
+   Fuel-derived hydrocarbons and accumulated soot oxidize during active
+   regeneration. These chemical reactions release heat between the sensor
+   locations. Exhaust reaching the later sensor can consequently be hotter
+   than exhaust measured at the earlier sensor.
+
+2. Thermal inertia of the catalyst and DPF brick
+
+   The heated ceramic assembly stores considerable energy. When engine load
+   or post-injection decreases, EGT11 can respond and cool first while EGT12
+   remains affected by heat released from the assembly. A falling EGT11 was
+   roughly twice as common during EGT12-hot periods as during EGT11-hot
+   periods.
+
+3. Movement of the reaction zone through the filter
+
+   The strong increase in EGT12 reversals at low DPFar suggests that the
+   dominant heat-release region can move farther downstream as regeneration
+   progresses.
+
+Thermal lag alone is insufficient to explain the observations. Approximately
+84% of EGT12-hot samples occurred while EGT11 was relatively steady. Persistent
+downstream heat generation or thermal storage must therefore be involved in
+many of the reversals.
+
+The RAV4 logger decodes EGT11 and EGT12 from the same OBD PID 0x78 response.
+This rules out asynchronous OBD requests as the source of the reversal:
+
+  fw/common/Include/obd.h
+  fw/common/Source/carmon.c
+
+A Toyota AD-family component-routing diagram identifies upstream and
+downstream exhaust-gas-temperature sensor positions. Exact placement on this
+particular RAV4 2AD installation should still be checked against its
+model-specific exhaust diagram:
+
+  https://toyota-corolla.ru/rm04f1ru/ewd/ewd/contents/routing/pdf/SD1ADFTVR-P2.pdf
+
+
+Recent examples
+---------------
+
+The first verified regeneration on 2026-08-02 was a clear sustained example:
+
+* EGT12 was hotter than EGT11 for 83% of the regeneration.
+* EGT12 exceeded EGT11 by more than 25 deg C for 69% of the regeneration.
+* The longest continuous EGT12 > EGT11+25 deg C period lasted 117 seconds.
+* Peak temperatures were EGT11 618 deg C and EGT12 649 deg C.
+* The regeneration completed normally, with DPFar decreasing from 100% to 0%.
+
+Another July 2026 event maintained EGT12 above EGT11 for approximately 342
+seconds. These observations are sustained thermal states, not isolated noise
+or single-sample spikes.
+
+
+Long-term trend
+---------------
+
+  Year                  EGT12 hotter   EGT12 > EGT11+25 C   Median EGT12-EGT11
+  ----                  ------------   -------------------   -------------------
+  2020                       61%               43%                 +16 C
+  2021                       54%               35%                  +6 C
+  2022                       56%               34%                  +7 C
+  2023                       50%               31%                   0 C
+  2024 (new DPF)             15%                7%                 -43 C
+  2025                       20%               10%                 -32 C
+  2026                       33%               20%                 -19 C
+
+DPF replacement caused an immediate reset: EGT12-hot behavior became much less
+common in 2024. Its frequency increased in 2025 and especially in 2026, but it
+remains below the 2020-2023 level.
+
+This trend could reflect changes in soot or ash distribution, thermal mass,
+surface activity, or the location of the oxidation zone as the new filter
+ages. By itself it does not show that the new DPF is clogged or failing. The
+low-soot DPFdp baseline remains stable, regenerations continue to reduce DPFar
+to approximately zero, and EGT12 remains below its historical maximum.
+
+
+Recommended monitoring
+----------------------
+
+Track the following together rather than treating EGT12 > EGT11 as an
+independent fault indicator:
+
+* Per-regeneration fraction of time with EGT12 > EGT11+25 deg C.
+* Longest continuous EGT12 > EGT11+25 deg C period.
+* EGT11 and EGT12 peak temperatures.
+* Low-soot DPFdp baseline under comparable RPM and flow.
+* Distance between regenerations.
+* Whether DPFar consistently reaches approximately zero.
+
+A rolling event median for the >25 deg C reversal approaching the old 35-40%
+range would deserve attention, particularly if it coincided with increasing
+low-soot DPFdp, shortening regeneration intervals, incomplete DPFar reduction,
+or repeatedly abnormal temperature peaks. The temperature reversal alone is
+not presently evidence that replacement is required.

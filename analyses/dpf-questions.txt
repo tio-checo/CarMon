@@ -1,0 +1,14 @@
+DPF questions and requests — 2026-08-05
+========================================
+
+1. I would like you to analyze OBD log files in read-only directory /Vol
+
+2. I would like you to analyze OBD log files in read-only directory /Volumes/TRANSCEND/projects/CarMon/namery/obd-log/rav4/ in files with *.txt suffix. In particular what can you say about DPFdp parameter which represents differential pressure on DPF filter?
+
+3. Save this analysis to dpf-analysis.txt file
+
+4. You are right the DPF was replaced with new one in January 2024. Given current trends, how long it will take before current DPF will have to be replaced?
+
+5. Appned this analysis to dpf-analysis.txt file, do not overwrite existing content of the file.
+
+6. Save my all today's questions to dpf-questions.txt file.
