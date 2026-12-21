@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-const UPLOAD_TOKEN = 'CHANGE_ME';
+require_once __DIR__ . '/data/tokens.php';
 const UPLOAD_DATA_DIR = __DIR__ . '/data';
 const UPLOAD_MAX_BYTES = 65536;
 

@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-const DOWNLOAD_TOKEN = 'CHANGE_ME';
+require_once __DIR__ . '/data/tokens.php';
 const DOWNLOAD_DATA_DIR = __DIR__ . '/data';
 
 /* Errors are JSON; successful responses contain only the original CSV. */

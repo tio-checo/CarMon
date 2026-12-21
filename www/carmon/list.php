@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-const LIST_TOKEN = 'CHANGE_ME';
+require_once __DIR__ . '/data/tokens.php';
 const LIST_DATA_DIR = __DIR__ . '/data';
 
 /* Return the log catalogue or a short error response. */

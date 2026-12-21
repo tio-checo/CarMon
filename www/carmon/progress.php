@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-const PROGRESS_TOKEN = 'CHANGE_ME';
+require_once __DIR__ . '/data/tokens.php';
 const PROGRESS_DATA_DIR = __DIR__ . '/data';
 
 /* Return a snapshot of confirmed upload progress or a short error. */
