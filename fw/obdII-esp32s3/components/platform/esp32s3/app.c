@@ -1,7 +1,4 @@
-#include <errno.h>
 #include "carmon_platform.h"
-#include "carmon_media.h"
-#include "bt.h"
 #include "can_hal.h"
 #include "carmon.h"
 #include "dlfs.h"
@@ -15,7 +12,6 @@
 #include "obd.h"
 #include "pcf8563.h"
 #include "pic_core.h"
-#include "usb_app.h"
 
 #define INIT(call) do { \
 	int err; \
@@ -30,11 +26,7 @@ carmon_app_init(void)
 {
 	int err, dlfs_err;
 
-	/*
-	 * Initialize the ported services. Keep the remaining
-	 * application services disabled while they use placeholder
-	 * drivers.
-	 */
+	/* Initialize I2C bus */
 	INIT(i2c_init());
 
 	/*
@@ -97,25 +89,6 @@ carmon_app_init(void)
 	if (err != 0) {
 		ESP_LOGW("carmon", "LCD initialization failed: %d", err);
 	}
-
-	if (!carmon_platform_ready()) {
-		return (ENOTSUP);
-	}
-
-/*
-	Bluetooth is unused on ESP32-S3
-	INIT(bt_init());
-	INIT(lcdterm_init());
-	INIT(can_init());
-	INIT(obd_init());
-	INIT(mcom_init());
-	INIT(pcore_init());
-*/
-	INIT(uapp_init());
-/*
-	INIT(cm_init());
-	INIT(gps_init());
-*/
 
 	return (0);
 }

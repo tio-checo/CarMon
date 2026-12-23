@@ -74,7 +74,6 @@ void protocol_test_stop(void)
     atomic_store(&stop, true);
     pthread_join(thread, NULL);
 }
-bool carmon_platform_ready(void) { return false; }
 void carmon_request_restart(void) { assert(0); }
 int mon_diag_enter(unsigned char c) { assert(0); return 0; }
 BOOL mon_is_diag_mode(void) { return FALSE; }

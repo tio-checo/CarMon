@@ -18,7 +18,7 @@
  */
 extern esp_err_t tcp_server_init(uint16_t);
 
-/* RTL-only, nonblocking character interface (same convention as bt.c). */
+/* RTL-only, nonblocking character interface. */
 extern int tcp_getchar(unsigned char *);
 extern int tcp_putchar(unsigned char, BOOL);
 extern BOOL tcp_is_connected(void);

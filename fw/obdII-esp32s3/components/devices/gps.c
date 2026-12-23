@@ -226,11 +226,8 @@ gps_rx_svc(unsigned char ch)
 	/* Receives NMEA sentence. */
 	case GPS_ST_SENTENCE:
 		/*
-		 * '\n' received in the middle of the sentence means
-		 * that we have lost connection with the GPS BT module.
-		 * Drop the ball in such case and wait for the new
-		 * sentence which is to be received once the connection
-		 * is established again.
+		 * An unexpected newline indicates an incomplete
+		 * NMEA sentence. Wait for the next start marker.
 		 */
 		if (ch == '\n') {
 			gps_st = GPS_ST_WAIT4SOF;

@@ -10,7 +10,6 @@ enum {
     CARMON_GPIO_I2C_SDA = 2, CARMON_GPIO_I2C_SCL = 1
 };
 esp_err_t carmon_board_init(void);
-bool carmon_platform_ready(void);
 int carmon_app_init(void);
 void carmon_request_restart(void);
 bool carmon_restart_requested(void);

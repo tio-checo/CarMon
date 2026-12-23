@@ -17,8 +17,6 @@
 #include "GenericTypeDefs.h"
 #include "carmon_platform.h"
 
-#include "bt.h"
-
 #ifdef DAQ_MODULE
 #include "data_acq.h"
 #endif
@@ -176,36 +174,6 @@ mcom_rx_st(void)
 	unsigned int budget = 64;
 #endif
 
-#ifndef MCOM_TCP_MODULE
-	/*
-	 * If the device has compiled in support for communication over
-	 * USB CDC ACM, then after power on USB CDC ACM is the default.
-	 * However, master can also connect via Bluetooth. In that case,
-	 * 'putchar' and 'getchar' routines need to be redirected appropriately.
-	 * In order to prevent collisions, the switch is done when
-	 * waiting for a new packet.
-	 * Switch to Bluetooth is irreversible, as we never switch back to USB.
-	 */
-	if (mcom_co.getchar != bt_getchar_master) {
-		unsigned char dummy;
-
-		/*
-		 * Need to manually handle Bluetooth receiver state machine
-		 * as long as operating in USB mode.
-		 * Drain receive FIFO to make sure no character is lost.
-		 */
-		while (bt_getchar_master(&dummy) == 0)
-			;
-
-		if (bt_is_paired_with_master() &&
-		    ((mcom_co.getchar)(&ch) != 0) &&
-		    (mcom_st_rx == MCOM_ST_RX_W4SOF)) {
-			mcom_co.getchar = bt_getchar_master;
-			mcom_co.putchar = bt_putchar;
-		}
-	}
-
-#endif /* !MCOM_TCP_MODULE */
 	/*
 	 * Attempt to completely dry out HW receive buffer.
 	 * Cancel this initiative once the whole packet has been received.
@@ -327,19 +295,17 @@ mcom_decode_packet(void)
 	ln--;
 
 #ifdef MCOM_TCP_MODULE
-	/* Allow the ported services before enabling the full application. */
-	if (!carmon_platform_ready() &&
-	    mcom_co.rx_buf[0] != MCOMM_PIC_ID &&
+	/* Allow only commands supported by the ESP32-S3 port. */
+	if (mcom_co.rx_buf[0] != MCOMM_PIC_ID &&
 	    mcom_co.rx_buf[0] != MCOMM_CAN_ID &&
 	    mcom_co.rx_buf[0] != MCOMM_ECU_ID &&
 	    mcom_co.rx_buf[0] != MCOMM_CM_ID &&
 	    mcom_co.rx_buf[0] != MCOM_CMD_QUIT &&
 	    mcom_co.rx_buf[0] != MCOM_CMD_DIAG_MODE) {
 		mcom_prepare_nak_response(&mcom_resp, MCOM_NAK_UNKNOWN_IDCMD);
-		return 1;
+		return (1);
 	}
 #endif
-
 	/* dispatch packet to appropriate handle routines based on module ID */
 	switch (mcom_co.rx_buf[0]) {
 	/* PIC core module */
@@ -1157,18 +1123,12 @@ mcom_init(void)
 
 	/*
 	 * Methods for receiving and sending char from/to master.
-	 * Initially assume master is connected via USB CDC ACM
-	 * (if available).
 	 */
 #ifdef MCOM_TCP_MODULE
 	mcom_co.getchar = tcp_getchar;
 	mcom_co.putchar = tcp_putchar;
-#elif defined(MCOM_USBACM_MODULE)
-	mcom_co.getchar = usbsacm_getchar;
-	mcom_co.putchar = usbsacm_putchars;
 #else
-	mcom_co.getchar = bt_getchar_master;
-	mcom_co.putchar = bt_putchar;
+#error "No master communication interface configured"
 #endif
 
 	mcom_reset();

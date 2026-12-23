@@ -2,7 +2,6 @@
 #define __MON_H
 
 /* constants */
-#define MON_DIAG_MODE_BT	'b'	/* Bluetooth used as diag device */
 #define MON_DIAG_MODE_SER	's'	/* UART used as diag device */
 #define MON_DIAG_MODE_USB	'u'	/* USB CDC ACM used as diag device */
 #define MON_DIAG_MODE_TCP	't'	/* TCP used as diag device */

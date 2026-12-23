@@ -2,7 +2,7 @@
  *
  * Definitions for GPS service
  *
- * GPS service communicates with L80 Quectel GPS module via Bluetooth.
+ * GPS service communicates with L80 Quectel GPS module via K-line.
  * Receives data in NMEA0183 format and logs them to the log device.
  *
  *********************************************************************/

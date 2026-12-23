@@ -32,19 +32,12 @@ port_task(void *arg)
 	ESP_ERROR_CHECK(carmon_board_init());
 	ESP_ERROR_CHECK(rtl_init());
 
-	int result = carmon_app_init();
-
-	if (result == ENOTSUP) {
-		ESP_LOGW("carmon",
-		    "Partial port: protocol and CAN/OBD services enabled;"
-		    " remaining application services disabled");
-	} else {
-		ESP_ERROR_CHECK(result);
-	}
+	ESP_ERROR_CHECK(carmon_app_init());
 
 	ESP_ERROR_CHECK(rtl_svc_handler_enable());
 	ESP_LOGI("carmon", "Original RTL started on CPU%d: GPTimer period=%d"
 	    " us; D1=GPIO9", xPortGetCoreID(), RTL_SERVICE_PERIOD);
+
 	ESP_ERROR_CHECK(network_init());
 
 	for (;;) {

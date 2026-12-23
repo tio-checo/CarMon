@@ -18,7 +18,6 @@
 #include "usb_device_local.h"
 #include "usb_device.h"
 
-#include "bt.h"
 #endif /* MCOM_TCP_MODULE */
 
 #include "carmon_platform.h"
@@ -96,8 +95,7 @@ enum mon_st_menu_t {
 MON_ST_IDLE = 0,	/* machine is IDLE */
 MON_ST_ENTER,		/* enter diag mode */
 MON_ST_MAIN,		/* main menu */
-MON_ST_SD_CARD,		/* SD card menu */
-MON_ST_BLUETOOTH	/* Bluetooth menu */
+MON_ST_SD_CARD		/* SD card menu */
 } mon_st_menu;
 
 /* prompt */
@@ -116,7 +114,6 @@ MON_ST_BLUETOOTH	/* Bluetooth menu */
 #define MON_DIAG_MAIN_MENU \
     "------------------------\n\r" \
     "[1] SD card\n\r" \
-    "[2] Bluetooth module\n\r" \
     "[3] Read Memory\n\r" \
     "[4] Display kstats\n\r" \
     "[C] Clear kstats\n\r" \
@@ -124,7 +121,6 @@ MON_ST_BLUETOOTH	/* Bluetooth menu */
     "[d] Detach USB\n\r" \
     "[D] Disable USB\n\r" \
     "[a] Attach USB\n\r" \
-    "[b] Suspend Bluetooth module\n\r" \
     "[g] GPS\n\r" \
     "[e] Dump EEPROM\n\r" \
     "[t] Display time of the day\n\r" \
@@ -168,16 +164,8 @@ static mon_map_st2menu_t mon_st2menu_map[] = {
     {"", NULL},
     {"", NULL},
     {MON_DIAG_MAIN_MENU, mon_main_menu},
-    {MON_DIAG_SD_MENU, mon_sd_menu},
-    {"", NULL}};
-
-/* bluetooth menu - NOT USED for now */
-/*
-static const char *mon_diag_bluetooth_menu = {
-    "[0] Quit\n"
-    "------------------------\n"
+    {MON_DIAG_SD_MENU, mon_sd_menu}
 };
-*/
 
 /* Read memory menu  - NOT USED for now*/
 /*
@@ -212,53 +200,9 @@ static unsigned char mon_diag_mode;
 static int
 mon_getchar(unsigned char *ch, BOOL block)
 {
-#ifdef MCOM_TCP_MODULE
 	(void)block;
 
 	return (tcp_getchar(ch));
-#else
-	unsigned char dummy;
-
-#ifdef MCOM_USBACM_MODULE
-	/*
-	 * USB used as a communication device.
-	 * Blocking in USB diag mode not supported.
-	 */
-	if (mon_diag_mode == MON_DIAG_MODE_USB) {
-		return usbsacm_getchar(ch);
-	} else if (mon_diag_mode == MON_DIAG_MODE_BT) {
-#else
-	if (mon_diag_mode == MON_DIAG_MODE_BT) {
-#endif
-
-		/*
-		 * Bluetooth used as a communication device.
-		 * Blocking in BT diag mode not supported.
-		 */
-		return bt_getchar_master(ch);
-	} else {
-		/* UART used as a communication device. */
-		/* handle receive errors */
-		if (U1STA & 0x000E) {
-			/* dummy read to clear FERR/PERR */
-			dummy = U1RXREG;
-			/* clear OERR to keep receiving */
-			U1STAbits.OERR = 0;
-		}
-
-		/* Block only if required */
-		if (!block && !U1STAbits.URXDA)
-			return EAGAIN;
-
-		/* Block until character is available */
-		while (!U1STAbits.URXDA);
-
-		/* get data from UART RX FIFO */
-		*ch = U1RXREG;
-	}
-
-	return 0;
-#endif /* MCOM_TCP_MODULE */
 }
 
 /*
@@ -269,7 +213,6 @@ mon_getchar(unsigned char *ch, BOOL block)
 static int
 mon_putchar(unsigned char ch)
 {
-#ifdef MCOM_TCP_MODULE
 	TickType_t start;
 	int err;
 
@@ -312,39 +255,6 @@ mon_putchar(unsigned char ch)
 
 	mon_tx_error = err;
 	return (err);
-#else /* MCOM_TCP_MODULE */
-	unsigned char echo;
- 
-#ifdef MCOM_USBACM_MODULE
-	/* USB used as a communication device. */
-	if (mon_diag_mode == MON_DIAG_MODE_USB) {
-		/* Wait until transmitter accepts the character. */
-		while (usbsacm_putchar(ch, FALSE) != 0)
-			;
-	} else if (mon_diag_mode == MON_DIAG_MODE_BT) {
-#else
-	if (mon_diag_mode == MON_DIAG_MODE_BT) {
-#endif
-		/* Bluetooth used as a communication device. */
-		/* Block until character is sent out. */
-		return bt_putchar(ch, TRUE);
-	} else {
-		/* UART used as a communication device. */
-		/* Wait until transmitter is ready */
-		while (!U1STAbits.TRMT);
-
-		/* Send out the character */
-		U1TXREG = ch;
-
-		/*
-		 * Since we are running in half duplex mode, every sent
-		 * character is echoed back. Wait for that echo and discard it.
-		 */
-		mon_getchar(&echo, TRUE);
-	}
-
-	return 0;
-#endif /* MCOM_TCP_MODULE */
 }
 
 /*
@@ -446,24 +356,6 @@ mon_main_menu(unsigned char ch)
 		break;
 
 #ifndef  MCOM_TCP_MODULE
-	/*
-	 * Bluetooth module. Disabled if Bluetooth is in use as a diag
-	 * communication device.
-	 */
-	case '2':
-		if (mon_diag_mode == MON_DIAG_MODE_BT)
-			next_st = -2;
-		else
-			next_st = MON_ST_BLUETOOTH;
-		break;
-
-	/*
-	 * Suspend Bluetooth module.
-	 */
-	case 'b':
-		bt_suspend();
-		break;
-
 	/* Read memory - for now just print content of config regs */
 	case '3':
 		snprintf(str, sizeof (str), "DEVCFG3:   0x%08X\n\r", DEVCFG3);
@@ -1022,65 +914,17 @@ mon_svc(void)
 		mon_st = MON_ST_MAIN;
 	} 
 
-	/* Wait for user's input - handle Bluetooth menu separately for now. */
-	if (mon_st != MON_ST_BLUETOOTH) {
-		if (mon_getchar(&ch, FALSE) == EAGAIN) {
-			return 0;
-		}
-
-		mon_print_str("\n\r");
+	/* Wait for user's input. */
+	if (mon_getchar(&ch, FALSE) == EAGAIN) {
+		return 0;
 	}
+
+	mon_print_str("\n\r");
 
 	switch (mon_st) {
 	/* Machine idle. */
 	case MON_ST_IDLE:
 		break;
-
-#if 0
-	/*
-	 * Diagnose Bluetooth module. For now just forward characters between
-	 * Bluetooth module and diagnostic port.
-	 */
-	case MON_ST_BLUETOOTH: {
-		BOOL bt_exit = FALSE;
-
-		while (!bt_exit) {
-			/* Dry out HW receive buffer. */
-			while (mon_getchar(&ch, FALSE) == 0) {
-				bt_putchar(ch, TRUE);
-
-				/* '#' escapes from Bluetooth mode */
-				if (ch == '#') {
-					bt_exit = TRUE;
-				}
-			}
-
-			/*
-			 * There are two potential sources of BT characters.
-			 * Handle them both.
-			 * Dry out 8-level deep receive FIFO.
-			 */
-			while (bt_getchar_gps(&ch) == 0) {
-				mon_putchar(ch);
-			}
-
-			while (bt_getchar_master(&ch) == 0) {
-				mon_putchar(ch);
-
-				/* '#' escapes from Bluetooth mode */
-				if (ch == '#') {
-					bt_exit = TRUE;
-				}
-			}
-		}
-
-		/* Switch to main menu */
-		mon_st = MON_ST_MAIN;
-		mon_print_str(mon_st2menu_map[mon_st].menu);
-		mon_print_str(MON_DIAG_PROMPT);
-
-		} break;
-#endif /* 0 */
 
 	default:
 		/* Handle current menu */
@@ -1143,16 +987,9 @@ int
 mon_diag_enter(unsigned char mode)
 {
 	/* Validate the input before changing the monitor state. */
-#ifdef MCOM_TCP_MODULE
-	if (mode != MON_DIAG_MODE_TCP)
-		return (EINVAL);
-#else
-	if ((mode != MON_DIAG_MODE_BT) &&
-	    (mode != MON_DIAG_MODE_SER) &&
-	    (mode != MON_DIAG_MODE_USB)) {
+	if (mode != MON_DIAG_MODE_TCP) {
 		return (EINVAL);
 	}
-#endif
 
 	mon_diag_mode = mode;
 

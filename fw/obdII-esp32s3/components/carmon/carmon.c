@@ -19,7 +19,6 @@
 
 #include "GenericTypeDefs.h"
 
-#include "bt.h"
 #include "carmon.h"
 #include "carmon_media.h"
 #include "dlfs.h"
@@ -1346,23 +1345,11 @@ void
 cm_obd_pid_callback(unsigned char *d, int ln,
     const struct timeval *received_at, BOOL time_valid)
 {
-	static BOOL bt_suspended = FALSE;
-
 	char received_ts[18];
 	const char *ts = NULL;
 
 	/* Include time spent waiting for the current PID response. */
 	cm_dpf_time_update();
-
-	/*
-	 * Communication with ECU established - turn off Bluetooth module
-	 * if operating in autonomous mode.
-	 */
-	if (!bt_suspended && cm_get_mode() == CM_MODE_AUTONOMOUS) {
-		bt_suspended = TRUE;
-
-		bt_suspend();
-	}
 
 	/*
 	 * Log only samples received after clock initialization.

@@ -428,11 +428,10 @@ pcore_process_query(char *data, int ln)
 		return (0);
 	}
 
-	/* Other peripheral commands must wait for their drivers. */
-	if (!carmon_platform_ready() &&
-	    (data[0] == MCOMM_PCORE_CMD_READI2C ||
+	/* Raw I2C access and temperature readings are not supported. */
+	if (data[0] == MCOMM_PCORE_CMD_READI2C ||
 	    data[0] == MCOMM_PCORE_CMD_WRITEI2C ||
-	    data[0] == MCOMM_PCORE_CMD_GETTEMP)) {
+	    data[0] == MCOMM_PCORE_CMD_GETTEMP) {
 		mcom_prepare_nak_response(&pcore_resp_ack_nak,
 		    MCOM_NAK_IO_ERROR);
 		return (0);

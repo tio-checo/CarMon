@@ -16,7 +16,6 @@
 #error "RTL service graph is not IRAM-safe; disable CONFIG_GPTIMER_ISR_CACHE_SAFE"
 #endif
 
-#include "bt.h"
 #include "carmon.h"
 
 #ifdef KWP2K_MODULE
@@ -50,9 +49,8 @@
 #define RTL_ISTAT_NUM		1	/* # of tracked interrupt statistics */
 #define RTL_ISTAT_TIMER1	0	/* index of Timer 1 int. statistic */
 
-extern int bt_svc(void);
-
 /* types */
+
 /* service descriptor */
 typedef struct rtl_svc {
 	const char	*name;		/* service name */

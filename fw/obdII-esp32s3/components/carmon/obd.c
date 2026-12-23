@@ -7,7 +7,6 @@
 
 #include <errno.h>
 
-#include "bt.h"
 #include "can_isotp.h"
 #include "can_hal.h"
 #include "can_twai.h"
@@ -26,9 +25,7 @@
 #include "utils.h"
 #include "rt_light.h"
 
-#ifdef MCOM_TCP_MODULE
 #include "tcp.h"
-#endif
 
 #include "esp_err.h"
 #include "esp_heap_caps.h"
@@ -1002,11 +999,7 @@ obd_comm_ecu_svc(void)
 
 	BOOL master_connected;
 
-#ifdef MCOM_TCP_MODULE
 	master_connected = tcp_is_connected();
-#else
-	master_connected = bt_is_paired();
-#endif
 
 	switch (obd_ecu_st) {
 	/* machine idle */
