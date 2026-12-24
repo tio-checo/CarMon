@@ -14,10 +14,6 @@
 #include "SD-SPI.h"
 #include "FSIO.h"
 
-#include "usb.h"
-#include "usb_device_local.h"
-#include "usb_device.h"
-
 #endif /* MCOM_TCP_MODULE */
 
 #include "carmon_platform.h"
@@ -30,10 +26,6 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #endif /* MCOM_TCP_MODULE */
-
-#ifdef MCOM_USBACM_MODULE
-#include "usb_app.h"
-#endif
 
 #include "rt_light.h"
 
@@ -66,16 +58,6 @@ typedef struct mon_map_st2menu {
 	const char	*menu;			/* menu */
 	int		(*h)(unsigned char);	/* handler */
 } mon_map_st2menu_t;
-
-#ifndef MCOM_TCP_MODULE
-/* external variables */
-extern USB_VOLATILE long USBIntNum;
-extern USB_VOLATILE long USBIntSofNum;
-extern USB_VOLATILE long USBIntStallNum;
-extern USB_VOLATILE long USBIntErrNum;
-extern USB_VOLATILE long USBIntTrNum;
-extern USB_VOLATILE long USBEP0Service;
-#endif /* MCOM_TCP_MODULE */
 
 /* external functions */
 /* print information about memory allocation requests */
@@ -117,10 +99,6 @@ MON_ST_SD_CARD		/* SD card menu */
     "[3] Read Memory\n\r" \
     "[4] Display kstats\n\r" \
     "[C] Clear kstats\n\r" \
-    "[5] Status of USB\n\r" \
-    "[d] Detach USB\n\r" \
-    "[D] Disable USB\n\r" \
-    "[a] Attach USB\n\r" \
     "[g] GPS\n\r" \
     "[e] Dump EEPROM\n\r" \
     "[t] Display time of the day\n\r" \
@@ -404,61 +382,6 @@ mon_main_menu(unsigned char ch)
 		rtl_svc_clear_kstats();
 		break;
 
-	/* print USB status */
-	case '5':
-		snprintf(str, sizeof (str), "USBDeviceState: %d\n\r",
-		    USBDeviceState);
-		mon_print_str(str);
-
-		snprintf(str, sizeof (str), "USBIntNum:      %ld\n\r",
-		    USBIntNum);
-		mon_print_str(str);
-
-		snprintf(str, sizeof (str), "USBIntSofNum:   %ld\n\r",
-		    USBIntSofNum);
-		mon_print_str(str);
-
-		snprintf(str, sizeof (str), "USBIntStallNum: %ld\n\r",
-		    USBIntStallNum);
-		mon_print_str(str);
-
-		snprintf(str, sizeof (str), "USBIntErrNum:   %ld\n\r",
-		    USBIntErrNum);
-		mon_print_str(str);
-
-		snprintf(str, sizeof (str), "USBIntTrNum:    %ld\n\r",
-		    USBIntTrNum);
-		mon_print_str(str);
-
-		snprintf(str, sizeof (str), "USBEP0Service:  %ld\n\r",
-		    USBEP0Service);
-		mon_print_str(str);
-
-		break;
-
-	/* detach USB */
-	case 'd':
-		USBDeviceDetach();
-		break;
-
-	/* attach USB */
-	case 'a':
-		USBDeviceAttach();
-		break;
-
-	/* disable USB */
-	case 'D':
-		USBModuleDisable();
-		break;
-
-	/* generate test eye pattern on USB bus */
-/*
-	case 't':
-		U1CNFG1 = 0x80;
-		U1PWRC = 0x01;
-		U1CON = 0x01;
-		break;
-*/
 	/* display time of the day */
 	case 't':
 		t = time(NULL);

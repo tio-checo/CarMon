@@ -52,10 +52,6 @@
 
 #include "rt_light.h"
 
-#ifdef MCOM_USBACM_MODULE
-#include "usb_app.h"
-#endif
-
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 
@@ -1023,11 +1019,9 @@ mcom_svc(void)
 	mcom_accept_responses();
 
 	/*
-	 * Transmit packet to master. Loop as long as transmitter
-	 * accepts data to be sent.
-	 * Limit number of loops though to be on a safe side.
-	 * 64 was picked up, since that is max size of data payload
-	 * which can be sent via USB bulk transfer.
+	 * Transmit pending data to master.
+	 * Limit the number of characters per service call
+	 * to avoid blocking other application services.
 	 */
 	for (i = 0; i < 64; i++) {
 		if (mcom_tx_st() != 0) {

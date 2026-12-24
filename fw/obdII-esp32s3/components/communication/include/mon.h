@@ -3,7 +3,6 @@
 
 /* constants */
 #define MON_DIAG_MODE_SER	's'	/* UART used as diag device */
-#define MON_DIAG_MODE_USB	'u'	/* USB CDC ACM used as diag device */
 #define MON_DIAG_MODE_TCP	't'	/* TCP used as diag device */
 
 /* initialize monitor module */

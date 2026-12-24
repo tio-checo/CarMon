@@ -26,7 +26,6 @@
 #include "mon.h"
 #include "pic_core.h"
 #include "rt_light.h"
-#include "usb_app.h"
 #include "utils.h"
 
 #include <errno.h>
