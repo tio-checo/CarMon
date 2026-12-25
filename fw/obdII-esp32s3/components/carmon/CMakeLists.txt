@@ -11,7 +11,7 @@ idf_component_register(
          "../storage/dlfs.c" "../rtl/rt_light.c"
          "../platform/utils.c" "../platform/helpers.c" "../platform/pic_core.c"
          "../platform/i2c_hal.c" "../platform/can_hal.c"
-         "../platform/esp32s3/board.c" "../platform/esp32s3/app.c" "../platform/esp32s3/unported.c"
+         "../platform/esp32s3/board.c" "../platform/esp32s3/app.c"
          "../platform/esp32s3/can_twai.c"
          "../platform/esp32s3/gps_uart.c"
          "../communication/log_upload.c"
@@ -24,4 +24,4 @@ idf_component_register(
                   esp_http_client mbedtls esp_hw_support)
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
     OBDCONV_BOARD OBD_MODULE CANHAL_MODULE CARMON_MODULE
-    I2CHAL_MODULE PCF8563_MODULE LCDTERM_MODULE DLFS_MODULE GPS_MODULE EE24_MODULE MCOM_TCP_MODULE)
+    PCF8563_MODULE LCDTERM_MODULE DLFS_MODULE GPS_MODULE EE24_MODULE MCOM_TCP_MODULE)

@@ -13,7 +13,6 @@
 
 
 #include "master_comm.h"
-#include "i2c_hal.h"
 #include "pcf8563.h"
 #include "rt_light.h"
 

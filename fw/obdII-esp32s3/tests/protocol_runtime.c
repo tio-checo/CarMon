@@ -87,7 +87,3 @@ int ee24_getpar(int a, int *b, unsigned char **c) { assert(0); return 0; }
 int ee24_setpar(int a, int b, char *c) { assert(0); return 0; }
 int pcf8563_gettime(struct tm *t) { return ENODEV; }
 int pcf8563_settime(struct tm *t) { assert(0); return 0; }
-int i2c_request_bus(void) { assert(0); return 0; }
-int i2c_release_bus(void) { assert(0); return 0; }
-int i2c_random_read(unsigned char a, unsigned char b, unsigned char *c, int d) { assert(0); return 0; }
-int i2c_write(unsigned char a, unsigned char *b, int c) { assert(0); return 0; }

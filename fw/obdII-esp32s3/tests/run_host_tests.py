@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory(prefix="carmon-host-tests-") as directory:
         exe = Path(directory)/name
         command = compiler + extra + ["-I"+str(p) for p in includes]
         if name == "tcp":
-            command += ["-DMCOM_TCP_MODULE", "-DI2CHAL_MODULE", "-DPCF8563_MODULE",
+            command += ["-DMCOM_TCP_MODULE", "-DPCF8563_MODULE",
                         "-DEE24_MODULE", "-DCANHAL_MODULE", "-DCARMON_MODULE", "-DOBD_MODULE",
                         "-Wno-sign-compare", "-Wno-unused-variable"]
             sources += ["components/communication/master_comm.c",
@@ -42,7 +42,7 @@ with tempfile.TemporaryDirectory(prefix="carmon-host-tests-") as directory:
         if name != "network":
             sources.append("tests/network_test_runtime.c")
         if name == "tcp":
-            command += ["-DMCOM_TCP_MODULE", "-DI2CHAL_MODULE", "-DPCF8563_MODULE",
+            command += ["-DMCOM_TCP_MODULE", "-DPCF8563_MODULE",
                         "-DEE24_MODULE", "-DCANHAL_MODULE", "-DCARMON_MODULE", "-DOBD_MODULE",
                         "-Wno-sign-compare", "-Wno-unused-variable"]
             sources += ["components/communication/master_comm.c",

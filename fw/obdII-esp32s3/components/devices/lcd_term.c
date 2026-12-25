@@ -9,7 +9,6 @@
 #include <errno.h>
 #include <stdio.h>
 
-#include "i2c_hal.h"
 #include "lcd_term.h"
 #include "rt_light.h"
 

@@ -1,6 +1,40 @@
-# platform
+# Platforma ESP32-S3
 
-esp32s3/ obsahuje inicializaci desky a aplikace a výslovně nepřenesené backendy. utils.c používá softwarové CRC; helpers.c používá čas a libc ESP-IDF. Původní can_hal.c, i2c_hal.c a i2c_sw.c se zatím nepřekládají.
+[board.c](esp32s3/board.c) připravuje desku. [app.c](esp32s3/app.c)
+inicializuje sběrnice, periferie a aplikační služby před spuštěním
+periodického přerušení RTL.
 
-Podrobný stav a postup sestavení je v `../../README.md`.
-Historický původ kopií zachycuje `../../IMPORT_MANIFEST.json`.
+| Funkce | GPIO |
+| --- | --- |
+| D1, aktivní v nule | 9 |
+| Zelená a červená LED, aktivní v jedničce | 10 a 11 |
+| TCAN330 RX, TX, S, SHDN | 38, 39, 40, 41 |
+| I²C SDA, SCL | 2, 1 |
+
+Definice jsou v [carmon_platform.h](include/carmon_platform.h).
+Zapojení UART1 a SDMMC je v [popisu periferií](../devices/README.md).
+
+## I²C a inicializace
+
+[i2c_hal.c](i2c_hal.c) vytváří sběrnici `I2C_NUM_0` s externími pull-up
+rezistory. Jednotlivé ovladače používají přímo synchronní API ESP-IDF
+z kontextu úlohy. Selhání inicializace sběrnice ukončí inicializaci aplikace.
+Chyby jednotlivých zařízení EEPROM a RTC nastaví `CM_ERR_EEPROM` nebo
+`CM_ERR_RTC` a inicializace pokračuje.
+
+[pic_core.c](pic_core.c) obsluhuje mimo jiné systémový čas a parametry EEPROM.
+Přímé příkazy `Pi` a `PI` pro přístup na I²C nejsou podporované.
+[utils.c](utils.c) počítá CRC softwarově.
+
+## CAN
+
+[can_twai.c](esp32s3/can_twai.c) obsluhuje řadič TWAI. Přijímací callback
+předává rámce do fronty. Při vysílání čeká volající na binární semafor
+od callbacku dokončení přenosu. Ovladač řeší také timeout vysílání
+a stav BUS_OFF. Přístup k řadiči musí volající koordinovat podle režimu
+loggeru.
+
+[can_hal.c](can_hal.c) obsahuje rozhraní pro interaktivní CAN a OBD.
+Autonomní autoscan používá [ISO-TP](../communication/can_isotp.c).
+
+[Hlavní README](../../README.md)

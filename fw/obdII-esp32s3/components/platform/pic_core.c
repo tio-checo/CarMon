@@ -26,25 +26,16 @@
 #include "pcf8563.h"
 #endif
 
-#ifdef I2CHAL_MODULE
-#include "i2c_hal.h"
-#endif
-
 #ifdef EE24_MODULE
 #include "ee24.h"
 #endif
 
 #include "helpers.h"
 #include "pic_core.h"
-#include "rt_light.h"
 #include "strings.h"
 #include "utils.h"
 
 /* constants */
-#ifdef I2CHAL_MODULE
-/* I2C data buffer size */
-#define PCORE_I2C_BUF_SIZE	256
-#endif
 
 /* global variables */
 
@@ -65,26 +56,6 @@ static BOOL fl_send_data;
 
 /* System clock has been initialized. */
 static _Atomic(BOOL) pcore_time_initialized = FALSE;
-
-#ifdef I2CHAL_MODULE
-/* I2C message */
-static i2c_msg_t i2c_msg;
-/* I2C data buffer */
-static unsigned char i2c_buf[PCORE_I2C_BUF_SIZE];
-#endif
-
-/* state machine handling I2C communication */
-static enum {
-	PCORE_ST_IDLE = 0,	/* state machine idle */
-
-#ifdef I2CHAL_MODULE
-	PCORE_I2C_ST_READ1,	/* Read from device */
-	PCORE_I2C_ST_READ2,
-
-	PCORE_I2C_ST_WRITE1,		/* Write to device */
-	PCORE_I2C_ST_WRITE2
-#endif
-} pcore_st;
 
 /* local functions */
 #ifdef PCF8563_MODULE
@@ -133,38 +104,6 @@ pcore_time_init(void)
 #endif
 
 /*
- * Takes care of sending response to master. Two responses might be scheduled
- * for transmission - ack/nak one and data one.
- * ack/nak response takes precedence over data response, since it is short,
- * thus it will occupy transmitter for shorter time.
- */
-static int
-pcore_comm_svc(void)
-{
-	/*
-	 * There is ack/nak response to be sent to master,
-	 * queue it for transmission.
-	 */
-	if (fl_send_ack_nak) {
-		mcom_queue_response(&pcore_resp_ack_nak);
-
-		fl_send_ack_nak = FALSE;
-	}
-
-	/*
-	 * There is data response to be sent to master,
-	 * queue it for transmission.
-	 */
-	if (fl_send_data) {
-		mcom_queue_response(&pcore_resp_data);
-
-		fl_send_data = FALSE;
-	}
-
-	return 0;
-}
-
-/*
  * Sends data packet to master.
  */
 static int
@@ -179,81 +118,8 @@ pcore_send_data_response_to_master(void *buf, int ln, int type)
 	return 0;
 }
 
-/*
- * Main acquisition service routine - called periodically from port_task().
- */
-int
-pcore_svc(void)
-{
-
-	/* Update time of the day. */
-	/* Wall clock is maintained by ESP-IDF, not the RTL interrupt. */
-
-	/* Handle communication service. */
-	pcore_comm_svc();
-
-	switch (pcore_st) {
-	/* Idle */
-	case PCORE_ST_IDLE:
-		break;
-
-#ifdef I2CHAL_MODULE
-	/* Read from I2C device - grab the bus*/
-	case PCORE_I2C_ST_READ1:
-		if (i2c_request_bus() == 0) {
-			pcore_st = PCORE_I2C_ST_READ2;
-		}
-
-		break;
-
-	/* Read from I2C device */
-	case PCORE_I2C_ST_READ2:
-		if (i2c_random_read(i2c_msg.dev_addr, i2c_msg.data_addr,
-		    i2c_msg.buf, i2c_msg.ln) == EAGAIN) {
-			break;
-		}
-
-		/* Release the bus */
-		i2c_release_bus();
-
-		/* Send data to master */
-		pcore_send_data_response_to_master(i2c_msg.buf,
-		    i2c_msg.ln, MCOM_DATA_TYPE_BYTE);
-
-		pcore_st = PCORE_ST_IDLE;
-		break;
-
-	/* Write to I2C device - grab the bus */
-	case PCORE_I2C_ST_WRITE1:
-		if (i2c_request_bus() == 0) {
-			pcore_st = PCORE_I2C_ST_WRITE2;
-		}
-
-		break;
-
-	/* Write to I2C device */
-	case PCORE_I2C_ST_WRITE2:
-		if (i2c_write(i2c_msg.dev_addr, i2c_msg.buf, i2c_msg.ln)
-		    == EAGAIN) {
-			break;
-		}
-
-		/* Release the bus */
-		i2c_release_bus();
-
-		/* Send result of the operation to master */
-		mcom_prepare_ack_response(&pcore_resp_ack_nak);
-		fl_send_ack_nak = TRUE;
-
-		pcore_st = PCORE_ST_IDLE;
-		break;
-	}
-#endif
-
-	return 0;
-}
-
 /* global functions */
+
 /*
  * Sets UTC date and time. Validates provided data.
  * Returns: EINVAL - invalid input
@@ -362,7 +228,6 @@ pcore_reset(void)
 {
 	fl_send_ack_nak = FALSE;
 	fl_send_data = FALSE;
-	pcore_st = PCORE_ST_IDLE;
 }
 
 /*
@@ -381,17 +246,6 @@ pcore_init(void)
 	fl_send_ack_nak = FALSE;
 	fl_send_data = FALSE;
 
-	/* initialize pcore state machine */
-	pcore_st = PCORE_ST_IDLE;
-#ifdef I2CHAL_MODULE
-	/* initialize pointer to I2C data buffer */
-	i2c_msg.buf = i2c_buf;
-#endif
-#if 0
-	/* Register and enable pcore service */
-	rtl_svc_init("PicCore", pcore_svc, TRUE, TRUE);
-#endif
-
 #ifdef PCF8563_MODULE
 	err = pcore_time_init();
 	if (err != 0) {
@@ -402,6 +256,38 @@ pcore_init(void)
 	}
 #endif
 	return (0);
+}
+
+/*
+ * Takes care of sending response to master. Two responses might be scheduled
+ * for transmission - ack/nak one and data one.
+ * ack/nak response takes precedence over data response, since it is short,
+ * thus it will occupy transmitter for shorter time.
+ */
+int
+pcore_svc(void)
+{
+	/*
+	 * There is ack/nak response to be sent to master,
+	 * queue it for transmission.
+	 */
+	if (fl_send_ack_nak) {
+		mcom_queue_response(&pcore_resp_ack_nak);
+
+		fl_send_ack_nak = FALSE;
+	}
+
+	/*
+	 * There is data response to be sent to master,
+	 * queue it for transmission.
+	 */
+	if (fl_send_data) {
+		mcom_queue_response(&pcore_resp_data);
+
+		fl_send_data = FALSE;
+	}
+
+	return 0;
 }
 
 /*
@@ -536,71 +422,6 @@ pcore_process_query(char *data, int ln)
 				err = MCOM_NAK_IO_ERROR;
 				break;
 			}
-		} break;
-#endif
-
-#ifdef I2CHAL_MODULE
-		/* Read from I2C device */
-		case MCOMM_PCORE_CMD_READI2C:
-			/* Previous I2C operation still in progress. */
-			if (pcore_st != PCORE_ST_IDLE) {
-				err = MCOM_NAK_MODULE_BUSY;
-				break;
-			}
-
-			/* Verify packet length */
-			if (ln != 7) {
-				err = MCOM_NAK_EINVAL;
-				break;
-			} 
-
-			i2c_msg.dev_addr = hex2ulong(data + 1, 2);
-			i2c_msg.data_addr = hex2ulong(data + 3, 2);
-			i2c_msg.ln = hex2ulong(data + 5, 2);
-
-			/* Make sure the data fit the buffer */
-			if (i2c_msg.ln > sizeof (i2c_buf)) {
-				err = MCOM_NAK_EINVAL;
-				break;
-			} 
-
-			pcore_st = PCORE_I2C_ST_READ1;
-
-			fl_send_ack_nak = FALSE;
-			break;
-
-		/* Write to I2C device */
-		case MCOMM_PCORE_CMD_WRITEI2C: {
-			int i;
-
-			/* Previous I2C operation still in progress. */
-			if (pcore_st != PCORE_ST_IDLE) {
-				err = MCOM_NAK_MODULE_BUSY;
-				break;
-			}
-
-			/* Verify packet length */
-			if ((ln < 7) || ((ln - 3) / 2 > sizeof (i2c_buf))) {
-				err = MCOM_NAK_EINVAL;
-				break;
-			}
-
-			i2c_msg.dev_addr = hex2ulong(data + 1, 2);
-
-			/*
-			 * Transfer data to I2C buffer starting
-			 * with address to be written.
-			 */
-			for (i = 0; i < (ln - 3) / 2; i++) {
-				i2c_msg.buf[i] = hex2ulong(data + 3 + i * 2, 2);
-			}
-
-			i2c_msg.ln = (ln - 3) / 2;
-
-			pcore_st = PCORE_I2C_ST_WRITE1;
-
-			fl_send_ack_nak = FALSE;
-
 		} break;
 #endif
 

@@ -21,7 +21,6 @@
 #include <time.h>
 
 #include "master_comm.h"
-#include "i2c_hal.h"
 #include "ee24.h"
 #include "rt_light.h"
 #include "utils.h"
