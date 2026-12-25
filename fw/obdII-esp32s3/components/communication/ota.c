@@ -38,6 +38,23 @@ static const char *ota_tag = "ota";
 /* local functions */
 
 /*
+ * Save the HTTP response status code so that an empty
+ * firmware repository can be distinguished from errors.
+ */
+static esp_err_t
+ota_http_event(esp_http_client_event_t *event)
+{
+	int *status = event->user_data;
+
+	if (event->event_id == HTTP_EVENT_ON_HEADERS_COMPLETE) {
+		*status = esp_http_client_get_status_code(
+		    event->client);
+	}
+
+	return (ESP_OK);
+}
+
+/*
  * Provide the authorization token before opening
  * the HTTPS connection.
  */
@@ -99,11 +116,14 @@ ota_update(void)
 	esp_app_desc_t available;
 	const esp_partition_t *target;
 	esp_err_t err;
+	int http_status = 0;
 
 	esp_http_client_config_t http_config = {
 		.url = CONFIG_CARMON_OTA_URL,
 		.crt_bundle_attach = esp_crt_bundle_attach,
 		.timeout_ms = OTA_HTTP_TIMEOUT,
+		.event_handler = ota_http_event,
+		.user_data = &http_status,
 	};
 
 	esp_https_ota_config_t ota_config = {
@@ -114,6 +134,20 @@ ota_update(void)
 	ESP_LOGI(ota_tag, "Checking for firmware update");
 
 	err = esp_https_ota_begin(&ota_config, &handle);
+
+	/*
+	 * The server has no firmware available.
+	 * Do not repeat the check until the next boot.
+	 */
+	if (http_status == 204) {
+		ESP_LOGI(ota_tag, "No firmware available");
+
+		if (err == ESP_OK)
+			(void)esp_https_ota_abort(handle);
+
+		return (ESP_OK);
+	}
+
 	if (err != ESP_OK)
 		return (err);
 

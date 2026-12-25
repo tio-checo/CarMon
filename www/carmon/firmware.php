@@ -34,9 +34,20 @@ if (!hash_equals('Bearer ' . FIRMWARE_TOKEN, $authorization)) {
 	firmware_reply(401, 'Unauthorized');
 }
 
-/* Serve only the application image selected by the administrator. */
-if (is_link(FIRMWARE_FILE) || !is_file(FIRMWARE_FILE)) {
+/* Reject symbolic links. */
+if (is_link(FIRMWARE_FILE)) {
 	firmware_reply(404, 'Firmware not found');
+}
+
+/* No firmware is currently available for download. */
+if (!file_exists(FIRMWARE_FILE)) {
+	http_response_code(204);
+	header('Cache-Control: no-store');
+	exit;
+}
+
+if (!is_file(FIRMWARE_FILE)) {
+	firmware_reply(500, 'Invalid firmware file');
 }
 
 $fp = @fopen(FIRMWARE_FILE, 'rb');
