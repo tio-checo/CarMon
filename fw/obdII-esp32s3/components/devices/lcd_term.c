@@ -7,13 +7,14 @@
  *********************************************************************/
 
 #include <errno.h>
-#include <stdio.h>
+#include <string.h>
 
+#include "carmon.h"
 #include "lcd_term.h"
-#include "rt_light.h"
 
 #include "driver/i2c_master.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 
 /* constants */
 /* I2C address of LCD terminal */
@@ -42,11 +43,14 @@
 /* size of LCD frame buffer */
 #define LCDTERM_FB_SIZE		32
 
-/* 5 second initial wait after power up. */
-#define LCDTERM_INIT_WAIT	5000000UL
+/* Initial wait after power up. */
+#define	LCDTERM_INIT_WAIT	2000000LL
+
+/* Display hardware status for 5 seconds. */
+#define	LCDTERM_STATUS_TIME	5000000LL
 
 /* Frame buffer refresh rate set to 1 second. */
-#define LCDTERM_FB_REFRESH_RATE	1000000UL
+#define	LCDTERM_FB_REFRESH_RATE	1000000LL
 
 /* macros */
 
@@ -84,10 +88,39 @@ static char lcdterm_i2c_buf[1 + LCDTERM_FB_SIZE + 1];
 /* Calculated LCD backlight */
 static unsigned char lcdterm_backlight;
 
-/* Timer controlling frame buffer refresh rate */
-static rtl_timer_t *lcdterm_timer;
+/* Time of the next frame buffer refresh. */
+static int64_t lcdterm_refresh_time;
+
+/*
+ * End of the startup hardware status indication.
+ * Zero until the first successful framebuffer transmission.
+ */
+static int64_t lcdterm_status_end;
 
 /* local functions */
+
+/*
+ * Prepare the startup hardware status screen.
+ *
+ * The display consists of two rows of 16 characters each.
+ * Leave the application framebuffer untouched so that current
+ * vehicle data is available when the status screen expires.
+ */
+static void
+lcdterm_status(char *fb)
+{
+	unsigned int errors = cm_error_get();
+
+	/* Row 1 - device names. */
+	memcpy(fb, " SD  EEPROM RTC ", 16);
+
+	/* Row 2 - device status. */
+	memset(fb + 16, ' ', 16);
+
+	memcpy(fb + 17, (errors & CM_ERR_SD) ? "ERR" : "OK ", 3);
+	memcpy(fb + 22, (errors & CM_ERR_EEPROM) ? "ERR" : "OK ", 3);
+	memcpy(fb + 28, (errors & CM_ERR_RTC) ? "ERR" : "OK ", 3);
+}
 
 /*
  * Main service routine - called periodically from port_task().
@@ -109,10 +142,11 @@ lcdterm_svc(void)
 	 * and between frame buffer refreshes.
 	 */
 	case LCDTERM_ST_WAIT:
-		if (rtl_timer_expired(lcdterm_timer)) {
-			rtl_timer_init(&lcdterm_timer, LCDTERM_FB_REFRESH_RATE);
+		if (esp_timer_get_time() >= lcdterm_refresh_time) {
+			lcdterm_refresh_time = esp_timer_get_time() +
+			    LCDTERM_FB_REFRESH_RATE;
 
-			/* Proceed with reading ALS */
+			/* Proceed with reading ALS. */
 			lcdterm_st = LCDTERM_ST_ALS1;
 		}
 
@@ -177,20 +211,18 @@ lcdterm_svc(void)
 	} break;
 
 	/*
-	 * Send framebuffer to the terminal - phase 1.
-	 *
-	 * Grab I2C bus.
+	 * Prepare the framebuffer for transmission.
+	 * Display hardware status during the startup interval.
 	 */
 	case LCDTERM_ST_SENDFB1:
-		/* Prepare data */
 		lcdterm_i2c_buf[0] = LCDTERM_REG_FB;
 
-		/*
-		 * Copy framebuffer to shadow data buffer
-		 * to prevent data inconsistencies.
-		 */
-		for (i = 0; i < LCDTERM_FB_SIZE; i++) {
-			lcdterm_i2c_buf[i + 1] = lcdterm_fb[i];
+		if (lcdterm_status_end == 0 ||
+		    esp_timer_get_time() < lcdterm_status_end) {
+			lcdterm_status(lcdterm_i2c_buf + 1);
+		} else {
+			memcpy(lcdterm_i2c_buf + 1, lcdterm_fb,
+			    LCDTERM_FB_SIZE);
 		}
 
 		/* LCD backlight. */
@@ -215,12 +247,26 @@ lcdterm_svc(void)
 		    (const uint8_t *)lcdterm_i2c_buf,
 		    sizeof (lcdterm_i2c_buf), 100);
 
-		/* Retry on the next refresh, including after a write error. */
 		lcdterm_st = LCDTERM_ST_WAIT;
+
 		if (err != ESP_OK) {
 			ESP_LOGW("lcdterm", "Framebuffer write failed: %s",
 			    esp_err_to_name(err));
+			break;
 		}
+
+		/*
+		 * Start the status indication interval after the
+		 * first successful framebuffer transmission.
+		 */
+		if (lcdterm_status_end == 0) {
+			int64_t now = esp_timer_get_time();
+
+			lcdterm_status_end = now + LCDTERM_STATUS_TIME;
+			lcdterm_refresh_time = now +
+			    LCDTERM_FB_REFRESH_RATE;
+		}
+
 		break;
 	} /* switch */
 
@@ -241,10 +287,6 @@ lcdterm_init(void)
 		.scl_speed_hz = 10000,
 	};
 	int err;
-#if 0
-	/* Register and enable LCDTERM service. */
-	rtl_svc_init("lcdterm", lcdterm_svc, TRUE, FALSE);
-#endif /* 0 */
 
 	/* Use the bus already initialized by i2c_init(). */
 	err = i2c_master_get_bus_handle(I2C_NUM_0, &bus);
@@ -255,16 +297,16 @@ lcdterm_init(void)
 	if (err != ESP_OK)
 		return (err);
 
+	/*
+	 * Leave the terminal's welcome screen visible during
+	 * the initial delay.
+	 */
+	lcdterm_refresh_time = esp_timer_get_time() +
+	    LCDTERM_INIT_WAIT;
+	lcdterm_status_end = 0;
+
 	/* Initial backlight until the first successful ALS read. */
 	lcdterm_backlight = 0x01;
-
-	/* Initialize timer controlling frame buffer refresh rate. */
-	err = rtl_timer_init(&lcdterm_timer, LCDTERM_INIT_WAIT);
-	if (err != 0) {
-		(void)i2c_master_bus_rm_device(lcdterm_dev);
-		lcdterm_dev = NULL;
-		return (err);
-	}
 
 	/* ALS is optional; the LCD remains usable without it. */
 	config.device_address = ALS_I2C_ADDRESS;
@@ -276,14 +318,10 @@ lcdterm_init(void)
 	}
 
 	/* Initialize frame buffer to something readable. */
-	snprintf(lcdterm_fb, sizeof (lcdterm_fb),
+	memcpy(lcdterm_fb,
 	    " Tio(c) CarMon  "	/* row 1 */
-	    "  2015 - 2024  ");	/* row 2 */
-	/*
-	 * snprintf() writes null byte at the end of the framebuffer,
-	 * so rewrite it with desired meaningful character.
-	 */
-	lcdterm_fb[sizeof (lcdterm_fb) - 1] = ' ';
+	    "  2015 - 2026   ",	/* row 2 */
+	    sizeof (lcdterm_fb));
 
 	/* Start state machine. */
 	lcdterm_st = LCDTERM_ST_WAIT;
