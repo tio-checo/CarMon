@@ -81,6 +81,13 @@ tcp_server_init(uint16_t port)
 	return network_test_tcp_error ? ESP_ERR_NO_MEM : ESP_OK;
 }
 
+/* Firmware update is not exercised by this test. */
+esp_err_t
+ota_init(void)
+{
+	return (ESP_OK);
+}
+
 int
 main(int argc, char **argv)
 {

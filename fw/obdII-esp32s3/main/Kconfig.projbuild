@@ -62,4 +62,26 @@ menu "CarMon network"
         default "carmon-01"
 
     endif
+
+    config CARMON_OTA_ENABLE
+        bool "Enable automatic firmware update over HTTPS"
+        default n
+
+    if CARMON_OTA_ENABLE
+
+    config CARMON_OTA_URL
+        string "Firmware download URL"
+        default ""
+        help
+            HTTPS URL of the ESP32-S3 application image.
+
+    config CARMON_OTA_TOKEN
+        string "Firmware download bearer token"
+        default ""
+        help
+            Bearer token used to authenticate firmware downloads.
+            Stored in sdkconfig and compiled into the firmware.
+            Do not commit the real token.
+
+    endif
 endmenu

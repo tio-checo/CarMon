@@ -17,6 +17,7 @@
 #include "wifi.h"
 
 #include "log_upload.h"
+#include "ota.h"
 
 /* local variables */
 static const char *network_tag = "network";
@@ -81,9 +82,17 @@ network_init(void)
 		    esp_err_to_name(err));
 	}
 
+	/* Check for firmware updates after connecting to Wi-Fi. */
+	err = ota_init();
+	if (err != ESP_OK) {
+		ESP_LOGW(network_tag, "OTA initialization failed: %s",
+		    esp_err_to_name(err));
+	}
+
 	if (xTaskCreatePinnedToCore(network_task, "network", 4096, NULL, 5,
 	    NULL, 0) != pdPASS)
 		return ESP_ERR_NO_MEM;
 	network_started = true;
+
 	return ESP_OK;
 }
