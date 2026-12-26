@@ -4,7 +4,6 @@
  *
  *********************************************************************/
 
-#include "driver/gpio.h"
 #include "driver/gptimer.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -35,13 +34,6 @@
 
 /* constants */
 
-/* Hardware error indication timing. */
-#define	HB_ERR_PERIOD	RTL_TIME_MS2RTICKS(3000)
-#define	HB_ERR_FLASH	RTL_TIME_MS2RTICKS(100)
-#define	HB_ERR_SLOT	RTL_TIME_MS2RTICKS(1000)
-#define	HB_ERR_STARTUP	(3 * HB_ERR_PERIOD)
-#define	HB_ERR_RUNTIME	RTL_TIME_MS2RTICKS(600000)
-
 #define RTL_TIMER_POOL_SIZE	16	/* # of available timers */
 #define RTL_CV_POOL_SIZE	16	/* # of available cond vars */
 #define RTL_SVC_POOL_SIZE	16	/* # of available services */
@@ -61,27 +53,11 @@ typedef struct rtl_svc {
 } rtl_svc_t;
 
 /* macros */
-/* turn heartbeat LED on */
-#define	HB_LED_ON	rtl_hb_set_level(0)
-/* turn heartbeat LED off */
-#define	HB_LED_OFF	rtl_hb_set_level(1)
-/* toggle heartbeat LED */
-#define	HB_LED_TOGGLE	rtl_hb_set_level(hb_level ^ 1)
 
 /* local variables */
 /* ESP32-S3 timer and active-low heartbeat output state. */
 static gptimer_handle_t rtl_gptimer;
 static bool rtl_timer_running;
-static int hb_level = 1;
-
-/* heartbeat LED blinking mode */
-static unsigned char hb_mode;
-/* Heartbeat LED color. */
-static unsigned char hb_color;
-/* heartbeat LED period */
-static int hb_period;
-/* number of flashes during HB_MODE_TICKS mode */  
-static int hb_num_ticks;
 
 /* pool of timers */
 static rtl_timer_t rtl_pool_timers[RTL_TIMER_POOL_SIZE];
@@ -128,206 +104,7 @@ rtl_timer_svc(void)
 	return	0;
 }
 
-/*
- * Drive active-low heartbeat LED D1 and remember its state.
- * The external LED is updated separately to allow hardware
- * error indication without affecting heartbeat timing.
- */
-static void
-rtl_hb_set_level(int level)
-{
-	hb_level = level;
-
-	(void) gpio_set_level(CARMON_GPIO_HEARTBEAT, level);
-}
-
-/*
- * Update the external two-color LED.
- *
- * Report hardware errors exclusively during the first nine
- * seconds after startup. Repeat the error indication three
- * times with a period of three seconds.
- *
- * Report new SD card failures during operation for ten
- * minutes, preserving the regular heartbeat indication
- * between red flashes.
- *
- * The heartbeat state machine remains unaffected.
- */
-static void
-rtl_hb_update_color(void)
-{
-	static int err_counter;
-	static int err_duration = HB_ERR_STARTUP;
-	static unsigned int prev_errors;
-	static int prev_color = -1;
-	unsigned int errors;
-	int color, flashes, t;
-
-	/* Determine the regular heartbeat color. */
-	color = hb_level ? HB_COLOR_NONE : hb_color;
-
-	errors = cm_error_get();
-
-	/*
-	 * Restart error indication on a new SD card failure.
-	 * Errors already present at startup use the shorter
-	 * startup indication period.
-	 */
-	if (err_counter != 0 &&
-	    (errors & ~prev_errors & CM_ERR_SD) != 0) {
-		err_counter = 0;
-		err_duration = HB_ERR_RUNTIME;
-	}
-
-	prev_errors = errors;
-
-	if (err_counter < err_duration) {
-		t = err_counter % HB_ERR_PERIOD;
-
-		if (err_duration == HB_ERR_STARTUP) {
-			/*
-			 * Reserve one second per device in each period.
-			 * Keep unused slots dark while reporting errors.
-			 */
-			if (t < HB_ERR_SLOT) {
-				flashes = (errors & CM_ERR_SD) ? 1 : 0;
-			} else if (t < 2 * HB_ERR_SLOT) {
-				flashes = (errors & CM_ERR_EEPROM) ? 2 : 0;
-			} else {
-				flashes = (errors & CM_ERR_RTC) ? 3 : 0;
-			}
-
-			t %= HB_ERR_SLOT;
-			if (errors != 0) {
-				color = HB_COLOR_NONE;
-				if (t < 2 * flashes * HB_ERR_FLASH &&
-				    (t / HB_ERR_FLASH) % 2 == 0) {
-					color = HB_COLOR_RED;
-				}
-			}
-		} else {
-			/*
-			 * Runtime SD card failure.
-			 * Preserve regular heartbeat indication
-			 * between red flashes.
-			 */
-			if ((errors & CM_ERR_SD) &&
-			    t < HB_ERR_FLASH) {
-				color = HB_COLOR_RED;
-			}
-		}
-
-		err_counter++;
-	}
-
-	/* Update GPIOs only when the displayed color changes. */
-	if (color == prev_color) {
-		return;
-	}
-
-	prev_color = color;
-
-	(void) gpio_set_level(CARMON_GPIO_LED_GREEN,
-	    (color & HB_COLOR_GREEN) != 0);
-	(void) gpio_set_level(CARMON_GPIO_LED_RED,
-	    (color & HB_COLOR_RED) != 0);
-}
-
-/*
- * handle heartbeat LED
- */
-static void
-rtl_heartbeat_svc(void)
-{
-	static int hb_counter = RTL_TIME_MS2RTICKS(250);
-	static int hb_curr_tick = 1;
-
-	switch (hb_mode) {
-	/* LED OFF. */
-	case HB_MODE_OFF:
-		HB_LED_OFF;
-		break;
-
-	/* LED always ON. */
-	case HB_MODE_ON:
-		HB_LED_ON;
-		break;
-
-	case HB_MODE_FIFTY_FIFTY:
-		if (--hb_counter <= 0) {
-			hb_counter = hb_period / 2;
-			HB_LED_TOGGLE;
-		}
-		break;
-
-	case HB_MODE_TICKS:
-		if (hb_curr_tick > 0) {
-			hb_counter--;
-			if (hb_counter <= 0) {
-				hb_curr_tick--;
-				if (hb_curr_tick > 0) {
-					/* Another flash to be commenced. */
-					hb_counter = RTL_TIME_MS2RTICKS(200);
-
-					HB_LED_ON;
-				} else {
-					/*
-					 * Done with flashes for this burst.
-					 * Now remain silent for a while.
-					 */
-					hb_counter = hb_period;
-				}
-			} else if (hb_counter <= RTL_TIME_MS2RTICKS(175)) {
-				/* Flash ended, turn the LED off. */
-				HB_LED_OFF;
-			}
-		} else {
-			/* Period of silence */
-			if (--hb_counter <= 0) {
-				/*
-				 * Silent period ended,
-				 * kick off new burst.
-				 */
-				hb_counter = RTL_TIME_MS2RTICKS(200);
-				hb_curr_tick = hb_num_ticks;
-
-				HB_LED_ON;
-			}
-		}
-		break;
-	}
-
-	/* Update the external LED including error indication. */
-	rtl_hb_update_color();
-}
-
 /* public functions */
-/*
- * Configure heartbeat LED.
- */
-int
-rtl_hb_mode(int mode, int arg1, int arg2, int color)
-{
-	hb_mode = mode;
-	hb_color = color;
-
-	switch (mode) {
-	case HB_MODE_FIFTY_FIFTY:
-		hb_period = RTL_TIME_MS2RTICKS(arg1);
-		break;
-
-	case HB_MODE_TICKS:
-		hb_period = RTL_TIME_MS2RTICKS(arg1);
-		hb_num_ticks = arg2;
-		break;
-
-	case HB_MODE_ON:
-		break;
-	}
-
-	return 0;
-}
 
 /*
  * Allocate timer from pool and initialize it.
@@ -492,9 +269,6 @@ rtl_init(void)
 		rtl_pool_svcs[i].enabled = FALSE;
 		rtl_pool_svcs[i].run_in_diag = FALSE;
 	}
-
-	/* Initialize heartbeat LED */
-	rtl_hb_mode(HB_MODE_FIFTY_FIFTY, 500, 0, HB_COLOR_GREEN);
 
 	/* Initialize interrupt statistics */
 	rtl_istat[RTL_ISTAT_TIMER1].name = "GPTimer";
@@ -700,8 +474,6 @@ rtl_on_alarm(gptimer_handle_t timer, const gptimer_alarm_event_data_t *event,
 
 		/* Handle timers */
 		rtl_timer_svc();
-		/* handle heartbeat LED */
-		rtl_heartbeat_svc();
 
 		is_diag_mode = mon_is_diag_mode();
 

@@ -8,18 +8,6 @@
 /* period of calling main service loop in us */
 #define RTL_SERVICE_PERIOD	500
 
-/* heartbeat modes */
-#define HB_MODE_OFF		0
-#define HB_MODE_ON		1
-#define HB_MODE_FIFTY_FIFTY	2
-#define HB_MODE_TICKS		3
-
-/* Heartbeat LED colors. */
-#define	HB_COLOR_NONE		0x00
-#define	HB_COLOR_GREEN		0x01
-#define	HB_COLOR_RED		0x02
-#define	HB_COLOR_YELLOW		(HB_COLOR_GREEN | HB_COLOR_RED)
-
 /* macros */
 /* Converts time in [ms] to RTL ticks. */
 #define	RTL_TIME_MS2RTICKS(x)	(((x) * 1000) / RTL_SERVICE_PERIOD)
@@ -73,7 +61,5 @@ extern int rtl_svc_handler_disable(void);
 extern int rtl_svc_display_kstats(int (*)(const char *));
 /* Clear kstats. */
 extern int rtl_svc_clear_kstats(void);
-/* Configure heartbeat LED mode and color. */
-extern int rtl_hb_mode(int, int, int, int);
 
 #endif /* __RTL_H */

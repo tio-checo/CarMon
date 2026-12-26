@@ -10,6 +10,7 @@
 #include "carmon.h"
 #include "dlfs.h"
 #include "gps.h"
+#include "heartbeat.h"
 #include "lcd_term.h"
 #include "log_upload.h"
 #include "master_comm.h"
@@ -33,6 +34,8 @@ port_task(void *arg)
 	ESP_ERROR_CHECK(rtl_init());
 
 	ESP_ERROR_CHECK(carmon_app_init());
+
+	ESP_ERROR_CHECK(hb_init());
 
 	ESP_ERROR_CHECK(rtl_svc_handler_enable());
 	ESP_LOGI("carmon", "Original RTL started on CPU%d: GPTimer period=%d"

@@ -7,6 +7,7 @@ idf_component_register(
          "../communication/ntp.c"
          "../communication/ota.c"
          "../communication/can_isotp.c"
+         "../devices/heartbeat.c"
          "../devices/sd.c"
          "../devices/ee24.c" "../devices/pcf8563.c" "../devices/lcd_term.c" "../devices/gps.c"
          "../storage/dlfs.c" "../rtl/rt_light.c"
