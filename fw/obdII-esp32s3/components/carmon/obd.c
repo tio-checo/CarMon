@@ -29,6 +29,8 @@
 #include "obd.h"
 #include "utils.h"
 
+#include "driver/gptimer.h"
+#include "esp_attr.h"
 #include "esp_err.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -151,7 +153,7 @@ static StaticQueue_t obd_autoscan_sample_queue_control;
 /* Autonomous acquisition statistics. */
 static obd_autoscan_stat_t obd_stat;
 
-/* Protect statistics and timer timestamps shared between tasks. */
+/* Protect statistics and timestamps shared with the timer ISR. */
 static portMUX_TYPE obd_stat_lock = portMUX_INITIALIZER_UNLOCKED;
 
 /*
@@ -162,6 +164,12 @@ static portMUX_TYPE obd_stat_lock = portMUX_INITIALIZER_UNLOCKED;
  */
 static int64_t obd_timer_ts[OBD_AUTOSCAN_TS_SIZE];
 static uint32_t obd_timer_seq;
+
+/* Hardware timer interrupt latency in microseconds. */
+static uint64_t obd_timer_latency[OBD_AUTOSCAN_TS_SIZE];
+
+/* Currently configured hardware timer period in microseconds. */
+static uint32_t obd_timer_period;
 
 /* Type of lower communication layer */
 static OBD_COMM_MODE obd_comm_mode;
@@ -415,23 +423,49 @@ obd_autoscan_get_sample(obd_autoscan_sample_t *sample)
 }
 
 /*
- * Called from the esp_timer task on each timer expiration.
+ * Called from the GPTimer interrupt on CPU1.
+ *
+ * Schedule the next alarm relative to the previous alarm
+ * to avoid accumulating interrupt dispatch delays.
+ *
  * Record the callback timestamp before waking the autoscan task.
  */
-static void
-obd_autoscan_timer_cb(void *arg)
+static bool IRAM_ATTR
+obd_autoscan_timer_cb(gptimer_handle_t timer,
+    const gptimer_alarm_event_data_t *edata, void *arg)
 {
 	TaskHandle_t task = arg;
+	BaseType_t wake = pdFALSE;
 	int64_t now = esp_timer_get_time();
+	uint32_t index;
+	gptimer_alarm_config_t alarm = { 0 };
 
-	portENTER_CRITICAL(&obd_stat_lock);
+	portENTER_CRITICAL_ISR(&obd_stat_lock);
 
-	obd_timer_ts[obd_timer_seq % OBD_AUTOSCAN_TS_SIZE] = now;
+	/* Ignore a pending interrupt after stopping the timer. */
+	if (obd_timer_period == 0) {
+		portEXIT_CRITICAL_ISR(&obd_stat_lock);
+		return (false);
+	}
+
+	alarm.alarm_count = edata->alarm_value + obd_timer_period;
+
+	index = obd_timer_seq % OBD_AUTOSCAN_TS_SIZE;
+
+	obd_timer_ts[index] = now;
+	obd_timer_latency[index] =
+	    edata->count_value - edata->alarm_value;
+
 	obd_timer_seq++;
 
-	portEXIT_CRITICAL(&obd_stat_lock);
+	portEXIT_CRITICAL_ISR(&obd_stat_lock);
 
-	xTaskNotifyGive(task);
+	/* Rearm the timer for the next sampling interval. */
+	ESP_ERROR_CHECK(gptimer_set_alarm_action(timer, &alarm));
+
+	vTaskNotifyGiveFromISR(task, &wake);
+
+	return (wake == pdTRUE);
 }
 
 /*
@@ -447,7 +481,6 @@ static void
 obd_autoscan_task(void *arg)
 {
 	/* Acquisition timing. */
-	int64_t first_alarm = 0;
 	int64_t last_start = 0;
 	int64_t start;
 	int64_t tx_done;
@@ -456,7 +489,7 @@ obd_autoscan_task(void *arg)
 	uint32_t timer_seq = 0;
 	uint32_t pending;
 
-	esp_timer_handle_t timer;
+	gptimer_handle_t timer;
 	uint32_t auto_period_us = OBD_AUTOSCAN_PERIOD_US;
 	bool timer_running = false;
 	unsigned char *sr_pv;
@@ -472,11 +505,19 @@ obd_autoscan_task(void *arg)
 	/* OBD response packet */
 	obd_autoscan_sample_t sample = { 0 };
 
-	const esp_timer_create_args_t config = {
-		.callback = obd_autoscan_timer_cb,
-		.arg = xTaskGetCurrentTaskHandle(),
-		.dispatch_method = ESP_TIMER_TASK,
-		.name = "obd_autoscan",
+	/*
+	 * Use a dedicated hardware timer with 1 us resolution.
+	 * Allocate its interrupt on the autoscan task's CPU.
+	 */
+	const gptimer_config_t config = {
+		.clk_src = GPTIMER_CLK_SRC_DEFAULT,
+		.direction = GPTIMER_COUNT_UP,
+		.resolution_hz = 1000000,
+		.intr_priority = 2,
+	};
+
+	const gptimer_event_callbacks_t callbacks = {
+		.on_alarm = obd_autoscan_timer_cb,
 	};
 
 	(void)arg;
@@ -494,8 +535,20 @@ obd_autoscan_task(void *arg)
 		}
 	}
 
-	/* Create the timer but leave it stopped until requested. */
-	ESP_ERROR_CHECK(esp_timer_create(&config, &timer));
+	/*
+	 * Create the hardware timer and install its interrupt
+	 * handler on CPU1. Leave the counter stopped until
+	 * autoscan is requested.
+	 */
+	ESP_ERROR_CHECK(gptimer_new_timer(&config, &timer));
+
+	ESP_ERROR_CHECK(gptimer_register_event_callbacks(timer,
+	    &callbacks, xTaskGetCurrentTaskHandle()));
+
+	ESP_ERROR_CHECK(gptimer_enable(timer));
+
+	ESP_LOGI("obd", "GPTimer initialized on CPU%d",
+	    xPortGetCoreID());
 
 	/*
 	 * Start in normal mode.
@@ -527,14 +580,22 @@ obd_autoscan_task(void *arg)
 		/* Leaving autoscan mode. */
 		if (state == OBD_AUTOSCAN_STOPPING) {
 			/*
-			 * Stop the timer and wait for any pending
-			 * callback to finish before discarding
-			 * outstanding notifications.
+			 * Stop generating sampling notifications
+			 * before discarding outstanding ones.
 			 */
-			ESP_ERROR_CHECK(esp_timer_stop_blocking(timer,
-			    portMAX_DELAY));
+			if (timer_running) {
+				portENTER_CRITICAL(&obd_stat_lock);
+				obd_timer_period = 0;
+				portEXIT_CRITICAL(&obd_stat_lock);
+
+				ESP_ERROR_CHECK(gptimer_stop(timer));
+				ESP_ERROR_CHECK(
+				    gptimer_set_alarm_action(timer, NULL));
+
+				timer_running = false;
+			}
+
 			(void)ulTaskNotifyTake(pdTRUE, 0);
-			timer_running = false;
 
 			if (can_state != OBD_AUTOSCAN_CAN_NORMAL) {
 				err = obd_set_comm_mode(
@@ -572,6 +633,7 @@ obd_autoscan_task(void *arg)
 		 */
 		if (!timer_running) {
 			uint32_t period_us;
+			gptimer_alarm_config_t alarm = { 0 };
 
 			period_us = (state == OBD_AUTOSCAN_AUTONOMOUS) ?
 			    auto_period_us : obd_sr;
@@ -586,6 +648,7 @@ obd_autoscan_task(void *arg)
 			portENTER_CRITICAL(&obd_stat_lock);
 
 			obd_timer_seq = 0;
+			obd_timer_period = period_us;
 
 			if (state == OBD_AUTOSCAN_AUTONOMOUS) {
 				(void)memset(&obd_stat, 0,
@@ -597,18 +660,17 @@ obd_autoscan_task(void *arg)
 			portEXIT_CRITICAL(&obd_stat_lock);
 
 			/*
-			 * Use an absolute first expiration time
-			 * as the reference for latency measurements.
+			 * Start counting from zero. The interrupt
+			 * handler schedules subsequent alarms.
 			 */
-			do {
-				first_alarm = esp_timer_get_time() +
-				    period_us;
+			alarm.alarm_count = period_us;
 
-				err = esp_timer_start_periodic_at(timer,
-				    period_us, first_alarm);
-			} while (err == ESP_ERR_INVALID_ARG);
+			ESP_ERROR_CHECK(gptimer_set_raw_count(timer, 0));
 
-			ESP_ERROR_CHECK(err);
+			ESP_ERROR_CHECK(gptimer_set_alarm_action(timer,
+			    &alarm));
+
+			ESP_ERROR_CHECK(gptimer_start(timer));
 
 			timer_running = true;
 
@@ -643,17 +705,13 @@ obd_autoscan_task(void *arg)
 		}
 
 		/*
-		 * Measure timer dispatch latency and the delay
-		 * between callback execution and task execution.
+		 * Measure hardware timer interrupt latency and
+		 * the delay between callback and task execution.
 		 */
 		if (state == OBD_AUTOSCAN_AUTONOMOUS &&
 		    can_state == OBD_AUTOSCAN_CAN_NORMAL) {
-			int64_t expected;
 			int64_t callback;
 			uint32_t index;
-
-			expected = first_alarm +
-			    (int64_t)(timer_seq - 1) * auto_period_us;
 
 			index = (timer_seq - 1) % OBD_AUTOSCAN_TS_SIZE;
 
@@ -663,10 +721,8 @@ obd_autoscan_task(void *arg)
 			    OBD_AUTOSCAN_TS_SIZE) {
 				callback = obd_timer_ts[index];
 
-				if (callback >= expected) {
-					obd_stat_add(&obd_stat.timer,
-					    callback - expected);
-				}
+				obd_stat_add(&obd_stat.timer,
+				    obd_timer_latency[index]);
 
 				if (wake >= callback) {
 					obd_stat_add(&obd_stat.task,

@@ -1,5 +1,8 @@
 #include <errno.h>
+#include <stdbool.h>
+#include <stdio.h>
 #include <stdlib.h>
+
 #include "esp_log.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
@@ -19,6 +22,59 @@
 #include "network.h"
 #include "ntp.h"
 
+/* Measure autoscan timing with Wi-Fi power saving disabled. */
+#define	OBD_TIMING_TEST
+#define	OBD_TIMING_TEST_MS	(10 * 60 * 1000)
+
+#ifdef OBD_TIMING_TEST
+/*
+ * Print diagnostic output to the USB Serial/JTAG console.
+ */
+static int
+port_print_str(const char *str)
+{
+	return (fputs(str, stdout) == EOF ? EIO : 0);
+}
+
+/*
+ * Print autoscan timing statistics once, ten minutes
+ * after establishing communication with the ECU.
+ */
+static void
+port_timing_test_svc(void)
+{
+	static TickType_t start;
+	static bool running;
+	static bool done;
+
+	if (done) {
+		return;
+	}
+
+	if (!running) {
+		if (!obd_ecu_online()) {
+			return;
+		}
+
+		start = xTaskGetTickCount();
+		running = true;
+
+		ESP_LOGI("carmon", "Autoscan timing test started");
+		return;
+	}
+
+	if (xTaskGetTickCount() - start <
+	    pdMS_TO_TICKS(OBD_TIMING_TEST_MS)) {
+		return;
+	}
+
+	done = true;
+
+	obd_print_diag_info(port_print_str);
+	(void)fflush(stdout);
+}
+#endif /* OBD_TIMING_TEST */
+
 /* Port task */
 static void
 port_task(void *arg)
@@ -31,6 +87,10 @@ port_task(void *arg)
 	ESP_ERROR_CHECK(carmon_board_init());
 	ESP_ERROR_CHECK(carmon_app_init());
 	ESP_ERROR_CHECK(hb_init());
+
+	/* Suppress informational messages during HTTPS upload. */
+	esp_log_level_set("log_upload", ESP_LOG_WARN);
+
 	ESP_ERROR_CHECK(network_init());
 
 	for (;;) {
@@ -61,6 +121,11 @@ port_task(void *arg)
 
 			/* Flush queued DLFS sectors from task context. */
 			dlfs_flush_ul_svc();
+
+#ifdef OBD_TIMING_TEST
+			/* Report autoscan timing on the USB console. */
+			port_timing_test_svc();
+#endif
 
 			/*
 			 * Read data for upload after servicing

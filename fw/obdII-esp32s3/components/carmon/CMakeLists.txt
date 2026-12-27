@@ -24,7 +24,7 @@ idf_component_register(
                   esp_wifi esp_event esp_netif nvs_flash lwip
                   sdmmc esp_driver_sdmmc esp_driver_twai esp_driver_uart
                   esp_http_client mbedtls esp_hw_support
-                  esp_https_ota app_update esp_app_format)
+                  esp_https_ota app_update esp_app_format esp_driver_gptimer)
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
     OBDCONV_BOARD OBD_MODULE CANHAL_MODULE CARMON_MODULE
     PCF8563_MODULE LCDTERM_MODULE DLFS_MODULE GPS_MODULE EE24_MODULE MCOM_TCP_MODULE)
