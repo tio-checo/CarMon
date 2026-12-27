@@ -5,7 +5,9 @@
  *
  *********************************************************************/
 
+#include <ctype.h>
 #include <errno.h>
+#include <string.h>
 
 #include "can_isotp.h"
 #include "can_hal.h"
@@ -79,13 +81,20 @@
 /* autoscan states */
 typedef enum {
 	OBD_AUTOSCAN_IDLE = 0,
-	OBD_AUTOSCAN_RUNNING,
+	OBD_AUTOSCAN_AUTONOMOUS,
+	OBD_AUTOSCAN_INTERACTIVE,
 	OBD_AUTOSCAN_STOPPING
 } obd_autoscan_state_t;
 
 /* local variables */
 /* Shared between port_task() and the autoscan task. */
 static _Atomic(obd_autoscan_state_t) obd_autoscan_state;
+
+/* Used to wake the autoscan task on start and stop requests. */
+static TaskHandle_t obd_autoscan_handle;
+
+/* Acknowledge interactive autoscan stop after CAN is released. */
+static BOOL obd_interactive_stop_ack;
 
 /* The autoscan task produces samples and port_task() consumes them. */
 static QueueHandle_t obd_autoscan_sample_queue;
@@ -316,16 +325,20 @@ obd_autoscan_timer_cb(void *arg)
 }
 
 /*
- * Start the periodic autoscan timer and consume one notification
- * per iteration. Pending notifications are processed without waiting
- * for the next timer expiration.
+ * Handle autonomous and interactive PID acquisition.
  *
+ * Start the periodic timer when acquisition is enabled.
+ * Consume one notification per sampling interval, keeping
+ * pending notifications if acquisition takes longer.
+ *
+ * Remain blocked while acquisition is disabled.
  */
 static void
 obd_autoscan_task(void *arg)
 {
 	esp_timer_handle_t timer;
-	uint32_t period_us = OBD_AUTOSCAN_PERIOD_US;
+	uint32_t auto_period_us = OBD_AUTOSCAN_PERIOD_US;
+	bool timer_running = false;
 	unsigned char *sr_pv;
 	int sr_ln;
 
@@ -349,20 +362,20 @@ obd_autoscan_task(void *arg)
 	(void)arg;
 
 	/*
-	 * Before starting the timer, read sampling rate from cached
-	 * EEPROM parameter, only once after power up.
+	 * Read the autonomous sampling interval from cached
+	 * EEPROM parameters only once after power up.
 	 */
 	if (ee24_getpar(CM_EEPAR_SR, &sr_ln, &sr_pv) == 0 && sr_ln == 2) {
 		uint32_t period_ms = 256U * sr_pv[0] + sr_pv[1];
 
 		/* Keep the default if the stored period is zero. */
 		if (period_ms != 0) {
-			period_us = period_ms * 1000U;
+			auto_period_us = period_ms * 1000U;
 		}
 	}
 
+	/* Create the timer but leave it stopped until requested. */
 	ESP_ERROR_CHECK(esp_timer_create(&config, &timer));
-	ESP_ERROR_CHECK(esp_timer_start_periodic(timer, period_us));
 
 	/*
 	 * Start in normal mode.
@@ -376,18 +389,34 @@ obd_autoscan_task(void *arg)
 		int err;
 
 		/*
-		 * Wake-up periodically.
-		 * Consume timer notifications in every operating mode.
+		 * Wait for a start request, a stop request or
+		 * a periodic timer notification.
 		 */
 		(void)ulTaskNotifyTake(pdFALSE, portMAX_DELAY);
 
 		state = obd_autoscan_state;
 
-		/* Leaving autoscan mode */
+		/* Ignore stale notifications while idle. */
+		if (state == OBD_AUTOSCAN_IDLE) {
+			continue;
+		}
+
+		/* Leaving autoscan mode. */
 		if (state == OBD_AUTOSCAN_STOPPING) {
+			/*
+			 * Stop the timer and wait for any pending
+			 * callback to finish before discarding
+			 * outstanding notifications.
+			 */
+			ESP_ERROR_CHECK(esp_timer_stop_blocking(timer,
+			    portMAX_DELAY));
+			(void)ulTaskNotifyTake(pdTRUE, 0);
+			timer_running = false;
+
 			if (can_state != OBD_AUTOSCAN_CAN_NORMAL) {
 				err = obd_set_comm_mode(
 				    OBD_COMM_MODE_CAN_SID_500);
+
 				if (err == 0) {
 					can_state = OBD_AUTOSCAN_CAN_NORMAL;
 				} else {
@@ -398,23 +427,60 @@ obd_autoscan_task(void *arg)
 				}
 			}
 
+			/*
+			 * Discard unsent interactive samples.
+			 * Autonomous samples must be preserved
+			 * until port_task() has logged them.
+			 */
+			if (cm_get_mode() == CM_MODE_ASSISTED) {
+				(void)xQueueReset(obd_autoscan_sample_queue);
+			}
+
 			/* Hand back CAN after the reconfiguration attempt. */
 			ecu_online = FALSE;
 			obd_autoscan_state = OBD_AUTOSCAN_IDLE;
+
 			continue;
 		}
 
 		/*
-		 * Autonomous autoscan mode disabled, do not proceed with getting PIDs
+		 * Start the timer with the sampling interval
+		 * corresponding to the requested operating mode.
 		 */
-		if (state != OBD_AUTOSCAN_RUNNING ||
-		    cm_get_mode() != CM_MODE_AUTONOMOUS ||
-		    mon_is_diag_mode()) {
+		if (!timer_running) {
+			uint32_t period_us = (state == OBD_AUTOSCAN_AUTONOMOUS) ?
+			    auto_period_us : obd_sr;
+
+			ESP_ERROR_CHECK(esp_timer_start_periodic(timer,
+			    period_us));
+
+			timer_running = true;
+
+			/* Wait for the first sampling interval. */
+			continue;
+		}
+
+		/*
+		 * Acquire PIDs only in the corresponding
+		 * CarMon operating mode.
+		 */
+		if (mon_is_diag_mode()) {
+			continue;
+		}
+
+		if (state == OBD_AUTOSCAN_AUTONOMOUS &&
+		    cm_get_mode() != CM_MODE_AUTONOMOUS) {
+			continue;
+		}
+
+		if (state == OBD_AUTOSCAN_INTERACTIVE &&
+		    cm_get_mode() != CM_MODE_ASSISTED) {
 			continue;
 		}
 
 		/* Reapply while waiting if an older queued EGT changed LED. */
-		if (can_state != OBD_AUTOSCAN_CAN_NORMAL) {
+		if (state == OBD_AUTOSCAN_AUTONOMOUS &&
+		    can_state != OBD_AUTOSCAN_CAN_NORMAL) {
 			hb_mode(HB_MODE_FIFTY_FIFTY, 500, 0,
 			    HB_COLOR_GREEN);
 		}
@@ -467,14 +533,59 @@ obd_autoscan_task(void *arg)
 			err = obd_autoscan_read_pid(pid, sample.data,
 			    sizeof (sample.data), &sample.len);
 
+			/*
+			 * Save the acquisition result before CAN
+			 * reconfiguration can overwrite the error code.
+			 */
+			sample.err = err;
+			sample.time_valid = FALSE;
+
+			if (err == 0) {
+				/* Timestamp the complete ECU response. */
+				sample.time_valid = pcore_time_valid() &&
+				    get_curr_hrtime(&sample.received_at) == 0;
+
+				/*
+				 * If ECU is back after outage, turn the LED
+				 * indicator off. Leave subsequent LED updates
+				 * to the EGT alarm.
+				 */
+				if (!ecu_online) {
+					ecu_online = TRUE;
+
+					if (state == OBD_AUTOSCAN_AUTONOMOUS) {
+						hb_mode(HB_MODE_OFF, 0, 0,
+						    HB_COLOR_NONE);
+					}
+				}
+			} else {
+				/* No valid PID data available. */
+				sample.len = 0;
+			}
+
+			/*
+			 * Autonomous acquisition logs successful
+			 * responses only. Interactive acquisition
+			 * also reports errors to the master.
+			 */
+			if (err == 0 || state == OBD_AUTOSCAN_INTERACTIVE) {
+				if (xQueueSend(obd_autoscan_sample_queue,
+				    &sample, 0) != pdPASS) {
+					ESP_LOGD("obd", "Autoscan queue full, "
+					    "dropped PID %02X", (unsigned int)pid);
+				}
+			}
+
 			/* If ECU did not respond, assume CAN is down */
 			if (err == ETIMEDOUT || err == EIO || err == ENODEV ||
 			    err == EBUSY) {
 				/* Indicate waiting for ECU as after startup. */
 				ecu_online = FALSE;
 
-				hb_mode(HB_MODE_FIFTY_FIFTY, 500, 0,
-				    HB_COLOR_GREEN);
+				if (state == OBD_AUTOSCAN_AUTONOMOUS) {
+					hb_mode(HB_MODE_FIFTY_FIFTY, 500, 0,
+					    HB_COLOR_GREEN);
+				}
 
 				ESP_LOGD("obd", "Autoscan PID %02X failed: %d",
 				    (unsigned int)pid, err);
@@ -514,29 +625,6 @@ obd_autoscan_task(void *arg)
 				break;
 			}
 
-			/*
-			 * ECU is back after outage, turn the LED indicator off.
-			 * Leave subsequent LED updates to the EGT alarm.
-			 */
-			if (!ecu_online) {
-				hb_mode(HB_MODE_OFF, 0, 0, HB_COLOR_NONE);
-				ecu_online = TRUE;
-			}
-
-			/*
-			 * Timestamp the complete response before queuing it.
-			 * Remember whether the system clock was valid
-			 * when the response was received.
-			 */
-			sample.time_valid = pcore_time_valid() &&
-			    get_curr_hrtime(&sample.received_at) == 0;
-
-			/* Keep sampling even when port_task() falls behind. */
-			if (xQueueSend(obd_autoscan_sample_queue, &sample,
-			    0) != pdPASS) {
-				ESP_LOGD("obd", "Autoscan queue full, "
-				    "dropped PID %02X", (unsigned int)pid);
-			}
 
 			break;
 		} /* switch*/
@@ -555,10 +643,72 @@ obd_send_data_response_to_master(char *hdr, int ln)
 	    obd_resp_data_buf, MCOM_DATA_TYPE_BYTE, ln, MCOM_DONT_FRAGMENT);
 
 	if (err == 0) {
-		mcom_queue_response(&obd_resp_data);
+		err = mcom_queue_response(&obd_resp_data);
 	}
 
 	return err;
+}
+
+/*
+ * Forward one interactive autoscan result to master.
+ *
+ * Keep the sample in the queue until its response has
+ * been successfully queued for transmission.
+ *
+ * Called from port_task() without blocking.
+ */
+void
+obd_autoscan_send_sample(void)
+{
+	static char hdr[6];
+	obd_autoscan_sample_t sample;
+	int err;
+
+	/* Wait until the previous response has been sent. */
+	if (mcom_response_inuse(&obd_resp_data))
+		return;
+
+	/* Inspect the next sample without removing it. */
+	if (xQueuePeek(obd_autoscan_sample_queue, &sample, 0) != pdPASS)
+		return;
+
+	if (sample.err != 0) {
+		/*
+		 * Preserve the original OBD error reporting.
+		 * Map transport and protocol failures to EIO.
+		 */
+		err = sample.err == EBUSY ? EBUSY : EIO;
+
+		obd_resp_data_buf[0] = mcom_err_translate(err);
+
+		err = obd_send_data_response_to_master(MCOM_RESP_NAK, 1);
+	} else {
+		/*
+		 * Prepare response header containing the packet
+		 * sequence number and PID.
+		 */
+		hdr[0] = OBD_CMD_GETCURPIDS;
+		uint2hex(pkt_num, hdr + 1, 1);
+		uint2hex(sample.data[1], hdr + 3, 1);
+		hdr[5] = '\0';
+
+		/* Skip the positive-response service byte and PID. */
+		(void) memcpy(obd_resp_data_buf, sample.data + 2,
+		    sample.len - 2);
+
+		err = obd_send_data_response_to_master(hdr, sample.len - 2);
+	}
+
+	/* Retry on the next service call if the queue is busy. */
+	if (err != 0)
+		return;
+
+	/* Increment the sequence number for successful PID responses. */
+	if (sample.err == 0 && ++pkt_num > 255)
+		pkt_num = 1;
+
+	/* The response is queued. Consume the sample. */
+	(void) obd_autoscan_get_sample(&sample);
 }
 
 /*
@@ -572,10 +722,10 @@ obd_send_ack_response_to_master(void)
 	err = mcom_prepare_ack_response(&obd_resp_ack_nak);
 
 	if (err == 0) {
-		mcom_queue_response(&obd_resp_ack_nak);
+		err = mcom_queue_response(&obd_resp_ack_nak);
 	}
 
-	return err;
+	return (err);
 }
 
 /*
@@ -1564,28 +1714,97 @@ obd_ecu_online(void)
 }
 
 /*
- * Enable autoscan mode.
+ * Start autonomous PID acquisition.
+ * Wake the task to start its periodic timer.
  */
 void
 obd_autoscan_start(void)
 {
-	obd_autoscan_state = OBD_AUTOSCAN_RUNNING;
+	if (obd_autoscan_state != OBD_AUTOSCAN_IDLE)
+		return;
+
+	obd_autoscan_state = OBD_AUTOSCAN_AUTONOMOUS;
+
+	xTaskNotifyGive(obd_autoscan_handle);
 }
 
 /*
- * Stop autoscan mode. Return EAGAIN until the autoscan
- * task has returned from its current exchange and acknowledged idle.
+ * Stop autonomous or interactive PID acquisition.
+ *
+ * Wake the task immediately instead of waiting for the
+ * next sampling interval. Return EAGAIN until the task
+ * has completed its current exchange and released CAN.
  */
 int
 obd_autoscan_stop(void)
 {
 	obd_autoscan_state_t state = obd_autoscan_state;
 
-	if (state == OBD_AUTOSCAN_RUNNING) {
+	if (state == OBD_AUTOSCAN_AUTONOMOUS ||
+	    state == OBD_AUTOSCAN_INTERACTIVE) {
 		obd_autoscan_state = OBD_AUTOSCAN_STOPPING;
+
+		xTaskNotifyGive(obd_autoscan_handle);
 	}
 
 	return (state == OBD_AUTOSCAN_IDLE ? 0 : EAGAIN);
+}
+
+/*
+ * Return TRUE while interactive autoscan owns CAN or
+ * its stop request is waiting for acknowledgement.
+ *
+ * Called from port_task() only.
+ */
+BOOL
+obd_interactive_busy(void)
+{
+	return (cm_get_mode() == CM_MODE_ASSISTED &&
+	    (obd_autoscan_state != OBD_AUTOSCAN_IDLE ||
+	    obd_interactive_stop_ack));
+}
+
+/*
+ * Forward interactive autoscan results to master.
+ *
+ * Stop acquisition when the TCP connection is lost.
+ * Acknowledge an explicit stop request only after the
+ * autoscan task has completed its current CAN transaction.
+ *
+ * Called from port_task() without blocking.
+ */
+void
+obd_interactive_svc(BOOL connected)
+{
+	if (!obd_interactive_busy()) {
+		return;
+	}
+
+	/* Do not leave acquisition running without a master. */
+	if (!connected) {
+		obd_interactive_stop_ack = FALSE;
+		(void)obd_autoscan_stop();
+
+		return;
+	}
+
+	/* Wait until the autoscan task has released CAN. */
+	if (obd_interactive_stop_ack) {
+		if (obd_autoscan_state != OBD_AUTOSCAN_IDLE) {
+			return;
+		}
+
+		if (obd_send_ack_response_to_master() == 0) {
+			obd_interactive_stop_ack = FALSE;
+		}
+
+		return;
+	}
+
+	/* Forward one pending PID response or error. */
+	if (obd_autoscan_state == OBD_AUTOSCAN_INTERACTIVE) {
+		obd_autoscan_send_sample();
+	}
 }
 
 /*
@@ -1811,6 +2030,7 @@ int
 obd_process_query(char *data, int ln)
 {
 	int err;
+	int i;
 	BOOL translate_err = TRUE;
 	BOOL respond_with_ack = TRUE;
 	BOOL respond_now = TRUE;
@@ -1820,6 +2040,27 @@ obd_process_query(char *data, int ln)
 		obd_send_nak_response_to_master(MCOM_NAK_UNKNOWN_IDCMD);
 
 		return 0;
+	}
+
+	/*
+	 * Autonomous acquisition has exclusive access to CAN.
+	 */
+	if (cm_get_mode() == CM_MODE_AUTONOMOUS) {
+		obd_send_nak_response_to_master(MCOM_NAK_MODULE_BUSY);
+
+		return (0);
+	}
+
+	/*
+	 * While interactive acquisition is running, accept
+	 * only a request to stop it.
+	 */
+	if (obd_interactive_busy() &&
+	    !(data[1] == OBD_CMD_GETCURPIDS && ln == 2 &&
+	    obd_autoscan_state == OBD_AUTOSCAN_INTERACTIVE)) {
+		obd_send_nak_response_to_master(MCOM_NAK_MODULE_BUSY);
+
+		return (0);
 	}
 
 	/* Handle OBD commands */
@@ -1893,42 +2134,78 @@ obd_process_query(char *data, int ln)
 
 			break;
 
-		/* Activate/deactivate PID auto-scan mode */
+		/* Activate/deactivate PID auto-scan mode. */
 		case OBD_CMD_GETCURPIDS:
-			/* PID list is empty. Deactivate auto-scan mode. */
+			/* Empty PID list requests autoscan termination. */
 			if (ln == 2) {
-				/*
-				 * Postpone sending ACK to master,
-				 * until module enters idle mode.
-				 */
-				if (obd_goto_idle() != 0) {
-					respond_now = FALSE;
-					obd_send_ack_when_idle = TRUE;
-				} else {
+				if (obd_autoscan_state ==
+				    OBD_AUTOSCAN_INTERACTIVE) {
 					/*
-					 * OBD is already idle, but the log
-					 * may still contain buffered data.
+					 * Acknowledge the request once
+					 * the task has released CAN.
 					 */
-					err = cm_log_sync();
-					if (err != 0) {
-						respond_with_ack = FALSE;
-					}
+					obd_interactive_stop_ack = TRUE;
+					(void)obd_autoscan_stop();
+					respond_now = FALSE;
+				} else if (!obd_is_idle()) {
+					err = EBUSY;
+					respond_with_ack = FALSE;
 				}
 
 				break;
 			}
 
-			/* Module currently busy. */
-			if (!obd_is_idle()) {
+			/*
+			 * Interactive acquisition is available only
+			 * in assisted mode while OBD is idle.
+			 */
+			if (cm_get_mode() != CM_MODE_ASSISTED ||
+			    !obd_is_idle() ||
+			    obd_comm_st != OBD_COMM_ST_IDLE ||
+			    obd_autoscan_state != OBD_AUTOSCAN_IDLE) {
 				err = EBUSY;
 				respond_with_ack = FALSE;
-
 				break;
 			}
 
-			/* Set PID sample rate. */
+			/*
+			 * The ISO-TP acquisition backend currently
+			 * supports standard CAN IDs at 500 kbit/s.
+			 */
+			if (obd_comm_mode != OBD_COMM_MODE_CAN_SID_500) {
+				err = EINVAL;
+				respond_with_ack = FALSE;
+				break;
+			}
+
+			/*
+			 * Require a sampling interval, three group
+			 * lengths and at least one PID.
+			 */
+			if (ln < 14 || (ln & 1) != 0 ||
+			    ln > 12 + 2 * OBD_PID_LIST_LN) {
+				err = EINVAL;
+				respond_with_ack = FALSE;
+				break;
+			}
+
+			/* Validate hexadecimal input before conversion. */
+			for (i = 2; i < ln; i++) {
+				if (!isxdigit((unsigned char)data[i])) {
+					break;
+				}
+			}
+
+			if (i != ln) {
+				err = EINVAL;
+				respond_with_ack = FALSE;
+				break;
+			}
+
+			/* Set PID sampling interval. */
 			err = obd_autoscan_conf_sr(&data[2], TRUE);
-			if (err != 0) {
+			if (err != 0 || obd_sr == 0) {
+				err = EINVAL;
 				respond_with_ack = FALSE;
 				break;
 			}
@@ -1940,8 +2217,22 @@ obd_process_query(char *data, int ln)
 				break;
 			}
 
-			/* Activate PID autoscan mode. */
-			obd_autoscan_conf_mode(TRUE);
+			/*
+			 * Restore CAN configuration in case it was
+			 * changed by a preceding raw CAN command.
+			 */
+			err = obd_set_comm_mode(OBD_COMM_MODE_CAN_SID_500);
+			if (err != 0) {
+				respond_with_ack = FALSE;
+				break;
+			}
+
+			/* Start a new interactive acquisition. */
+			pkt_num = 1;
+			obd_interactive_stop_ack = FALSE;
+			obd_autoscan_state = OBD_AUTOSCAN_INTERACTIVE;
+
+			xTaskNotifyGive(obd_autoscan_handle);
 
 			break;
 
@@ -2059,7 +2350,7 @@ obd_init(void)
 	/* Create auto-scan task. */
 	if (xTaskCreatePinnedToCore(obd_autoscan_task, "obd_autoscan",
 	    OBD_AUTOSCAN_STACK_SIZE, NULL, OBD_AUTOSCAN_PRIORITY,
-	    NULL, 1) != pdPASS) {
+	    &obd_autoscan_handle, 1) != pdPASS) {
 		vQueueDelete(obd_autoscan_sample_queue);
 		obd_autoscan_sample_queue = NULL;
 		heap_caps_free(storage);

@@ -4,8 +4,10 @@
 #include <time.h>
 #include "network_test.h"
 #include "freertos/queue.h"
+#include "carmon.h"
 #include "master_comm.h"
 #include "mon.h"
+#include "obd.h"
 #include "pic_core.h"
 
 static atomic_bool stop;
@@ -74,6 +76,26 @@ void protocol_test_stop(void)
     atomic_store(&stop, true);
     pthread_join(thread, NULL);
 }
+
+/* Run protocol tests in assisted mode with autoscan disabled. */
+cm_mode_t
+cm_get_mode(void)
+{
+	return (CM_MODE_ASSISTED);
+}
+
+BOOL
+obd_interactive_busy(void)
+{
+	return (FALSE);
+}
+
+void
+obd_interactive_svc(BOOL connected)
+{
+	(void)connected;
+}
+
 void carmon_request_restart(void) { assert(0); }
 int mon_diag_enter(unsigned char c) { assert(0); return 0; }
 BOOL mon_is_diag_mode(void) { return FALSE; }

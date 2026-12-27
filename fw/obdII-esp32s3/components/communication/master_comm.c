@@ -299,6 +299,35 @@ mcom_decode_packet(void)
 		return (1);
 	}
 #endif
+
+#if defined(OBD_MODULE) && defined(CARMON_MODULE)
+	/*
+	 * Prevent raw CAN commands from interfering with
+	 * autonomous or interactive PID acquisition.
+	 */
+	if (mcom_co.rx_buf[0] == MCOMM_CAN_ID &&
+	    (cm_get_mode() == CM_MODE_AUTONOMOUS ||
+	    obd_interactive_busy())) {
+		mcom_prepare_nak_response(&mcom_resp,
+		    MCOM_NAK_MODULE_BUSY);
+
+		return (1);
+	}
+
+	/*
+	 * Stop interactive acquisition before changing
+	 * the operating mode or entering diagnostics.
+	 */
+	if (obd_interactive_busy() &&
+	    (mcom_co.rx_buf[0] == MCOMM_CM_ID ||
+	    mcom_co.rx_buf[0] == MCOM_CMD_DIAG_MODE)) {
+		mcom_prepare_nak_response(&mcom_resp,
+		    MCOM_NAK_MODULE_BUSY);
+
+		return (1);
+	}
+#endif
+
 	/* dispatch packet to appropriate handle routines based on module ID */
 	switch (mcom_co.rx_buf[0]) {
 	/* PIC core module */
@@ -967,9 +996,11 @@ int
 mcom_svc(void)
 {
 	int	i;
-
 #ifdef MCOM_TCP_MODULE
 	if (tcp_session_changed()) {
+		/* Stop acquisition belonging to the previous client. */
+		obd_interactive_svc(FALSE);
+
 		/* A new connection starts in normal protocol mode. */
 		if (mon_is_diag_mode()) {
 			(void)mon_diag_leave();
@@ -981,6 +1012,8 @@ mcom_svc(void)
 	}
 
 	if (!tcp_is_connected()) {
+		obd_interactive_svc(FALSE);
+
 		if (mon_is_diag_mode()) {
 			(void)mon_diag_leave();
 		}
@@ -1008,6 +1041,14 @@ mcom_svc(void)
 	mcom_process_packet_st();
 #ifdef MCOM_TCP_MODULE
 	}
+#endif
+
+	/*
+	 * Give incoming commands priority over periodic
+	 * autoscan responses, especially the stop request.
+	 */
+#ifdef OBD_MODULE
+	obd_interactive_svc(TRUE);
 #endif
 
 	/* Process responses just prepared by other modules. */

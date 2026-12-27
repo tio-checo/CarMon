@@ -68,8 +68,12 @@ port_task(void *arg)
 			 */
 			log_upload_svc();
 
-			/* If in autonomous mode, do not touch CAN */
-			if (cm_get_mode() == CM_MODE_AUTONOMOUS) {
+			/*
+			 * Leave CAN exclusively to the autoscan task
+			 * until acquisition has stopped.
+			 */
+			if (cm_get_mode() == CM_MODE_AUTONOMOUS ||
+			    obd_interactive_busy()) {
 				continue;
 			}
 

@@ -253,10 +253,17 @@ typedef struct _obd_pid_groups_t {
 	obd_pid_group_t	group[OBD_PID_GROUP_NUM];
 } obd_pid_groups_t;
 
-/* Complete ISO-TP response and its UTC reception time. */
+/*
+ * Result of a single PID acquisition.
+ *
+ * On success, data contains the complete ISO-TP response,
+ * including the service byte and PID number.
+ * On failure, err contains the error code and len is zero.
+ */
 typedef struct {
 	struct timeval	received_at;
 	BOOL		time_valid;
+	int		err;
 	int		len;
 	unsigned char	data[OBD_ECU_PACKET_MAXLN];
 } obd_autoscan_sample_t;
@@ -266,6 +273,12 @@ extern BOOL obd_ecu_online(void);
 
 /* Receive one queued sample from port_task() without waiting. */
 extern BOOL obd_autoscan_get_sample(obd_autoscan_sample_t *);
+
+/*
+ * Forward one interactive autoscan result to master.
+ * Called from port_task() without blocking.
+ */
+extern void obd_autoscan_send_sample(void);
 
 /* Initialization routine */
 extern int obd_init(void);
@@ -287,6 +300,18 @@ extern void obd_autoscan_start(void);
 
 /* Request a stop. Returns EAGAIN until the task is idle. */
 extern int obd_autoscan_stop(void);
+
+/*
+ * Return TRUE while interactive autoscan owns CAN or its
+ * stop request is waiting for acknowledgement.
+ */
+extern BOOL obd_interactive_busy(void);
+
+/*
+ * Forward interactive autoscan results to master.
+ * Stop acquisition if the TCP connection is lost.
+ */
+extern void obd_interactive_svc(BOOL);
 
 /* Configures PID groups for autoscan mode. */
 extern int obd_autoscan_conf_pidg(void *, int, BOOL);

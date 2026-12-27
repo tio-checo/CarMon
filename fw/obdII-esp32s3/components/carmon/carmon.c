@@ -708,6 +708,11 @@ cm_process_autoscan_samples(void)
 
 	/* Process all autoscanned PIDs - drain the queue */
 	while (obd_autoscan_get_sample(&sample)) {
+		/* Only valid PID responses may be logged. */
+		if (sample.err != 0) {
+			continue;
+		}
+
 		/* Skip the positive-response service byte. */
 		cm_obd_pid_callback(sample.data + 1, sample.len - 1,
 		    &sample.received_at, sample.time_valid);
