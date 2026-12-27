@@ -103,6 +103,18 @@ typedef struct {
 	uint32_t	cnt;
 } obd_time_stat_t;
 
+/*
+ * Upper limits of absolute sampling period deviations
+ * in microseconds. The last bin contains larger deviations.
+ */
+static const uint32_t obd_period_limits[] = {
+	50, 100, 250, 500, 1000, 2000, 5000
+};
+
+#define	OBD_PERIOD_LIMITS	(sizeof (obd_period_limits) / \
+				    sizeof (obd_period_limits[0]))
+#define	OBD_PERIOD_BINS		(OBD_PERIOD_LIMITS + 1)
+
 /* Autonomous PID acquisition statistics. */
 typedef struct {
 	obd_time_stat_t	timer;
@@ -113,6 +125,7 @@ typedef struct {
 	obd_time_stat_t	total;
 
 	uint32_t	period_us;
+	uint32_t	period_hist[OBD_PERIOD_BINS];
 	uint32_t	overruns;
 	uint32_t	max_pending;
 	uint32_t	dropped;
@@ -275,6 +288,34 @@ obd_stat_add(obd_time_stat_t *stat, uint64_t value)
 
 	stat->sum += value;
 	stat->cnt++;
+}
+
+/*
+ * Update sampling period statistics and the histogram
+ * of absolute deviations from the configured period.
+ * Caller must hold obd_stat_lock.
+ */
+static void
+obd_stat_add_period(uint64_t period)
+{
+	uint64_t deviation;
+	size_t i;
+
+	obd_stat_add(&obd_stat.period, period);
+
+	if (period >= obd_stat.period_us) {
+		deviation = period - obd_stat.period_us;
+	} else {
+		deviation = obd_stat.period_us - period;
+	}
+
+	for (i = 0; i < OBD_PERIOD_LIMITS; i++) {
+		if (deviation <= obd_period_limits[i]) {
+			break;
+		}
+	}
+
+	obd_stat.period_hist[i]++;
 }
 
 /*
@@ -744,7 +785,7 @@ obd_autoscan_task(void *arg)
 				portENTER_CRITICAL(&obd_stat_lock);
 
 				if (last_start != 0) {
-					obd_stat_add(&obd_stat.period,
+					obd_stat_add_period(
 					    start - last_start);
 				}
 
@@ -2292,6 +2333,76 @@ obd_stat_print(int (*printstr)(const char *), const char *name,
 }
 
 /*
+ * Display the histogram of absolute sampling period
+ * deviations, including cumulative percentages.
+ */
+static void
+obd_stat_print_hist(int (*printstr)(const char *),
+    const obd_autoscan_stat_t *stat)
+{
+	char s[128];
+	char range[32];
+	uint32_t total = stat->period.cnt;
+	uint32_t count;
+	uint32_t cumulative = 0;
+	uint32_t pct;
+	uint32_t cpct;
+	uint32_t lower = 0;
+	size_t i;
+
+	(void)printstr("\r\nSampling period deviation histogram"
+	    "\r\n");
+
+	if (total == 0) {
+		(void)printstr("No samples\r\n");
+		return;
+	}
+
+	(void)printstr("-----------------------------------------"
+	    "--------------\r\n");
+	(void)printstr("Deviation [us]       Count"
+	    "    Percent    Cumulative\r\n");
+	(void)printstr("-----------------------------------------"
+	    "--------------\r\n");
+
+	for (i = 0; i < OBD_PERIOD_BINS; i++) {
+		count = stat->period_hist[i];
+		cumulative += count;
+
+		/*
+		 * Calculate percentages in hundredths of a percent.
+		 * Use 64-bit arithmetic to avoid overflow.
+		 */
+		pct = ((uint64_t)count * 10000 + total / 2) /
+		    total;
+		cpct = ((uint64_t)cumulative * 10000 + total / 2) /
+		    total;
+
+		if (i < OBD_PERIOD_LIMITS) {
+			snprintf(range, sizeof (range),
+			    "%" PRIu32 "-%" PRIu32,
+			    lower, obd_period_limits[i]);
+			lower = obd_period_limits[i] + 1;
+		} else {
+			snprintf(range, sizeof (range),
+			    ">%" PRIu32, lower - 1);
+		}
+
+		snprintf(s, sizeof (s),
+		    "%-15s %10" PRIu32
+		    " %6" PRIu32 ".%02" PRIu32 "%%"
+		    " %9" PRIu32 ".%02" PRIu32 "%%\r\n",
+		    range, count, pct / 100, pct % 100,
+		    cpct / 100, cpct % 100);
+
+		(void)printstr(s);
+	}
+
+	(void)printstr("-----------------------------------------"
+	    "--------------\r\n");
+}
+
+/*
  * Display autonomous PID acquisition timing statistics.
  *
  * Take a consistent snapshot before printing. Never hold
@@ -2345,6 +2456,8 @@ obd_print_diag_info(int (*printstr)(const char *))
 	    "Timestamps lost: %" PRIu32 "\r\n",
 	    stat.errors, stat.ts_lost);
 	(void)printstr(s);
+
+	obd_stat_print_hist(printstr, &stat);
 }
 
 /*
