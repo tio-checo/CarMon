@@ -7,6 +7,8 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <inttypes.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "can_isotp.h"
@@ -36,6 +38,7 @@
 #include "freertos/task.h"
 
 /* local constants */
+
 /* number of bytes per one DTC */
 #define	OBD_BYTES_PER_DTC	2
 
@@ -46,6 +49,7 @@
 #define	OBD_DTC_PKT_TOUT	150000
 
 /* local macros */
+
 /* Returns TRUE if "freeze frame" data are requested; FALSE otherwise. */
 #define	OBD_IS_FREEZE_FRAME	(obd_freeze_frame_num != -1)
 
@@ -65,8 +69,11 @@
 /* Autoscan task parameters */
 #define	OBD_AUTOSCAN_PERIOD_US		10000	/* 10ms default period */
 #define	OBD_AUTOSCAN_STACK_SIZE		4096
-#define	OBD_AUTOSCAN_PRIORITY		5
+#define	OBD_AUTOSCAN_PRIORITY		10
 #define	OBD_AUTOSCAN_SAMPLE_QUEUE_SIZE	256
+
+/* Number of timer callback timestamps retained for diagnostics. */
+#define	OBD_AUTOSCAN_TS_SIZE		64
 
 /*
  * When CAN communication with ECU is lost, switch to listen-only mode
@@ -76,6 +83,7 @@
 #define	OBD_AUTOSCAN_WAKE_MASK		0x7f0
 
 /* local types */
+
 /* autoscan states */
 typedef enum {
 	OBD_AUTOSCAN_IDLE = 0,
@@ -84,7 +92,36 @@ typedef enum {
 	OBD_AUTOSCAN_STOPPING
 } obd_autoscan_state_t;
 
+/*
+ * Timing statistics for a single measured quantity.
+ * All time values are expressed in microseconds.
+ */
+typedef struct {
+	uint64_t	min;
+	uint64_t	max;
+	uint64_t	sum;
+	uint32_t	cnt;
+} obd_time_stat_t;
+
+/* Autonomous PID acquisition statistics. */
+typedef struct {
+	obd_time_stat_t	timer;
+	obd_time_stat_t	task;
+	obd_time_stat_t	period;
+	obd_time_stat_t	tx;
+	obd_time_stat_t	rx;
+	obd_time_stat_t	total;
+
+	uint32_t	period_us;
+	uint32_t	overruns;
+	uint32_t	max_pending;
+	uint32_t	dropped;
+	uint32_t	errors;
+	uint32_t	ts_lost;
+} obd_autoscan_stat_t;
+
 /* local variables */
+
 /* Shared between port_task() and the autoscan task. */
 static _Atomic(obd_autoscan_state_t) obd_autoscan_state;
 
@@ -97,6 +134,21 @@ static BOOL obd_interactive_stop_ack;
 /* The autoscan task produces samples and port_task() consumes them. */
 static QueueHandle_t obd_autoscan_sample_queue;
 static StaticQueue_t obd_autoscan_sample_queue_control;
+
+/* Autonomous acquisition statistics. */
+static obd_autoscan_stat_t obd_stat;
+
+/* Protect statistics and timer timestamps shared between tasks. */
+static portMUX_TYPE obd_stat_lock = portMUX_INITIALIZER_UNLOCKED;
+
+/*
+ * Timer callback timestamps.
+ *
+ * Keep timestamps for pending notifications so that a delayed
+ * acquisition can still be matched with its timer expiration.
+ */
+static int64_t obd_timer_ts[OBD_AUTOSCAN_TS_SIZE];
+static uint32_t obd_timer_seq;
 
 /* Type of lower communication layer */
 static OBD_COMM_MODE obd_comm_mode;
@@ -207,11 +259,31 @@ static int obd_autoscan_get_curr_pid(void);
 static void obd_autoscan_move_to_next_pid(void);
 
 /*
+ * Add one time measurement to the statistics.
+ * Caller must hold obd_stat_lock.
+ */
+static void
+obd_stat_add(obd_time_stat_t *stat, uint64_t value)
+{
+	if (stat->cnt == 0 || value < stat->min) {
+		stat->min = value;
+	}
+
+	if (stat->cnt == 0 || value > stat->max) {
+		stat->max = value;
+	}
+
+	stat->sum += value;
+	stat->cnt++;
+}
+
+/*
  * Read one current PID in autoscan mode.
  * On success, response contains the service, PID and raw value.
  */
 static int
-obd_autoscan_read_pid(uint8_t pid, uint8_t *response, int capacity, int *len)
+obd_autoscan_read_pid(uint8_t pid, uint8_t *response, int capacity, int *len,
+    int64_t *tx_done)
 {
 	static const can_isotp_addr_t addr = {
 		.tx_id = 0x7df,
@@ -228,6 +300,10 @@ obd_autoscan_read_pid(uint8_t pid, uint8_t *response, int capacity, int *len)
 
 	/* Send out PID request with 100ms timeout */
 	err = can_isotp_send(&addr, request, sizeof (request), 100);
+
+	/* Record completion of the synchronous transmit operation. */
+	*tx_done = esp_timer_get_time();
+
 	if (err != 0) {
 		ESP_LOGW("obd", "PID %02X TX failed: %d",
 		    (unsigned int)pid, err);
@@ -299,12 +375,20 @@ obd_autoscan_get_sample(obd_autoscan_sample_t *sample)
 
 /*
  * Called from the esp_timer task on each timer expiration.
- * Post one counted notification to the autoscan task.
+ * Record the callback timestamp before waking the autoscan task.
  */
 static void
 obd_autoscan_timer_cb(void *arg)
 {
 	TaskHandle_t task = arg;
+	int64_t now = esp_timer_get_time();
+
+	portENTER_CRITICAL(&obd_stat_lock);
+
+	obd_timer_ts[obd_timer_seq % OBD_AUTOSCAN_TS_SIZE] = now;
+	obd_timer_seq++;
+
+	portEXIT_CRITICAL(&obd_stat_lock);
 
 	xTaskNotifyGive(task);
 }
@@ -321,6 +405,16 @@ obd_autoscan_timer_cb(void *arg)
 static void
 obd_autoscan_task(void *arg)
 {
+	/* Acquisition timing. */
+	int64_t first_alarm = 0;
+	int64_t last_start = 0;
+	int64_t start;
+	int64_t tx_done;
+	int64_t end;
+	int64_t wake;
+	uint32_t timer_seq = 0;
+	uint32_t pending;
+
 	esp_timer_handle_t timer;
 	uint32_t auto_period_us = OBD_AUTOSCAN_PERIOD_US;
 	bool timer_running = false;
@@ -377,7 +471,10 @@ obd_autoscan_task(void *arg)
 		 * Wait for a start request, a stop request or
 		 * a periodic timer notification.
 		 */
-		(void)ulTaskNotifyTake(pdFALSE, portMAX_DELAY);
+		pending = ulTaskNotifyTake(pdFALSE, portMAX_DELAY);
+
+		/* Record the time at which execution resumed. */
+		wake = esp_timer_get_time();
 
 		state = obd_autoscan_state;
 
@@ -433,11 +530,44 @@ obd_autoscan_task(void *arg)
 		 * corresponding to the requested operating mode.
 		 */
 		if (!timer_running) {
-			uint32_t period_us = (state == OBD_AUTOSCAN_AUTONOMOUS) ?
+			uint32_t period_us;
+
+			period_us = (state == OBD_AUTOSCAN_AUTONOMOUS) ?
 			    auto_period_us : obd_sr;
 
-			ESP_ERROR_CHECK(esp_timer_start_periodic(timer,
-			    period_us));
+			/*
+			 * Reset callback sequence numbers.
+			 * The timer is stopped at this point.
+			 */
+			timer_seq = 0;
+			last_start = 0;
+
+			portENTER_CRITICAL(&obd_stat_lock);
+
+			obd_timer_seq = 0;
+
+			if (state == OBD_AUTOSCAN_AUTONOMOUS) {
+				(void)memset(&obd_stat, 0,
+				    sizeof (obd_stat));
+
+				obd_stat.period_us = period_us;
+			}
+
+			portEXIT_CRITICAL(&obd_stat_lock);
+
+			/*
+			 * Use an absolute first expiration time
+			 * as the reference for latency measurements.
+			 */
+			do {
+				first_alarm = esp_timer_get_time() +
+				    period_us;
+
+				err = esp_timer_start_periodic_at(timer,
+				    period_us, first_alarm);
+			} while (err == ESP_ERR_INVALID_ARG);
+
+			ESP_ERROR_CHECK(err);
 
 			timer_running = true;
 
@@ -446,10 +576,18 @@ obd_autoscan_task(void *arg)
 		}
 
 		/*
+		 * Match this notification with the corresponding
+		 * timer expiration.
+		 */
+		timer_seq++;
+
+		/*
 		 * Acquire PIDs only in the corresponding
 		 * CarMon operating mode.
 		 */
 		if (mon_is_diag_mode()) {
+			last_start = 0;
+
 			continue;
 		}
 
@@ -461,6 +599,49 @@ obd_autoscan_task(void *arg)
 		if (state == OBD_AUTOSCAN_INTERACTIVE &&
 		    cm_get_mode() != CM_MODE_ASSISTED) {
 			continue;
+		}
+
+		/*
+		 * Measure timer dispatch latency and the delay
+		 * between callback execution and task execution.
+		 */
+		if (state == OBD_AUTOSCAN_AUTONOMOUS &&
+		    can_state == OBD_AUTOSCAN_CAN_NORMAL) {
+			int64_t expected;
+			int64_t callback;
+			uint32_t index;
+
+			expected = first_alarm +
+			    (int64_t)(timer_seq - 1) * auto_period_us;
+
+			index = (timer_seq - 1) % OBD_AUTOSCAN_TS_SIZE;
+
+			portENTER_CRITICAL(&obd_stat_lock);
+
+			if (obd_timer_seq - timer_seq <
+			    OBD_AUTOSCAN_TS_SIZE) {
+				callback = obd_timer_ts[index];
+
+				if (callback >= expected) {
+					obd_stat_add(&obd_stat.timer,
+					    callback - expected);
+				}
+
+				if (wake >= callback) {
+					obd_stat_add(&obd_stat.task,
+					    wake - callback);
+				}
+			} else {
+				/* Timestamp overwritten by a newer one. */
+				obd_stat.ts_lost++;
+			}
+
+			if (pending > 0 &&
+			    pending - 1 > obd_stat.max_pending) {
+				obd_stat.max_pending = pending - 1;
+			}
+
+			portEXIT_CRITICAL(&obd_stat_lock);
 		}
 
 		/* Reapply while waiting if an older queued EGT changed LED. */
@@ -515,8 +696,14 @@ obd_autoscan_task(void *arg)
 		/* CAN is active, read PIDs from ECU */
 		case OBD_AUTOSCAN_CAN_NORMAL:
 			pid = obd_autoscan_get_curr_pid();
+
+			/* Measure the complete PID transaction. */
+			start = esp_timer_get_time();
+
 			err = obd_autoscan_read_pid(pid, sample.data,
-			    sizeof (sample.data), &sample.len);
+			    sizeof (sample.data), &sample.len, &tx_done);
+
+			end = esp_timer_get_time();
 
 			/*
 			 * Save the acquisition result before CAN
@@ -549,6 +736,41 @@ obd_autoscan_task(void *arg)
 			}
 
 			/*
+			 * Update autonomous acquisition statistics.
+			 * Keep failed transactions out of the normal
+			 * TX, RX and total time measurements.
+			 */
+			if (state == OBD_AUTOSCAN_AUTONOMOUS) {
+				portENTER_CRITICAL(&obd_stat_lock);
+
+				if (last_start != 0) {
+					obd_stat_add(&obd_stat.period,
+					    start - last_start);
+				}
+
+				if (end - start > auto_period_us) {
+					obd_stat.overruns++;
+				}
+
+				if (err == 0) {
+					obd_stat_add(&obd_stat.tx,
+					    tx_done - start);
+
+					obd_stat_add(&obd_stat.rx,
+					    end - tx_done);
+
+					obd_stat_add(&obd_stat.total,
+					    end - start);
+				} else {
+					obd_stat.errors++;
+				}
+
+				portEXIT_CRITICAL(&obd_stat_lock);
+
+				last_start = (err == 0) ? start : 0;
+			}
+
+			/*
 			 * Autonomous acquisition logs successful
 			 * responses only. Interactive acquisition
 			 * also reports errors to the master.
@@ -556,6 +778,14 @@ obd_autoscan_task(void *arg)
 			if (err == 0 || state == OBD_AUTOSCAN_INTERACTIVE) {
 				if (xQueueSend(obd_autoscan_sample_queue,
 				    &sample, 0) != pdPASS) {
+					if (state == OBD_AUTOSCAN_AUTONOMOUS) {
+						portENTER_CRITICAL(
+						    &obd_stat_lock);
+						obd_stat.dropped++;
+						portEXIT_CRITICAL(
+						    &obd_stat_lock);
+					}
+
 					ESP_LOGD("obd", "Autoscan queue full, "
 					    "dropped PID %02X", (unsigned int)pid);
 				}
@@ -2037,6 +2267,84 @@ obd_process_query(char *data, int ln)
 	}
 
 	return 0;
+}
+
+/*
+ * Print minimum, average and maximum time in microseconds.
+ */
+static void
+obd_stat_print(int (*printstr)(const char *), const char *name,
+    const obd_time_stat_t *stat)
+{
+	char s[128];
+
+	if (stat->cnt == 0) {
+		snprintf(s, sizeof (s), "%-16s no samples\r\n", name);
+	} else {
+		snprintf(s, sizeof (s),
+		    "%-16s %8" PRIu64 " %8" PRIu64 " %8" PRIu64
+		    " %10" PRIu32 "\r\n",
+		    name, stat->min, stat->sum / stat->cnt,
+		    stat->max, stat->cnt);
+	}
+
+	(void)printstr(s);
+}
+
+/*
+ * Display autonomous PID acquisition timing statistics.
+ *
+ * Take a consistent snapshot before printing. Never hold
+ * the lock while sending data to the diagnostic terminal.
+ */
+void
+obd_print_diag_info(int (*printstr)(const char *))
+{
+	obd_autoscan_stat_t stat;
+	char s[128];
+
+	portENTER_CRITICAL(&obd_stat_lock);
+	stat = obd_stat;
+	portEXIT_CRITICAL(&obd_stat_lock);
+
+	(void)printstr("\r\nOBD autoscan statistics\r\n");
+
+	snprintf(s, sizeof (s),
+	    "Sampling period: %" PRIu32 " us\r\n",
+	    stat.period_us);
+	(void)printstr(s);
+
+	(void)printstr("-----------------------------------------"
+	    "--------------\r\n");
+
+	(void)printstr("Time [us]             Min      Avg"
+	    "      Max      Count\r\n");
+
+	(void)printstr("-----------------------------------------"
+	    "--------------\r\n");
+
+	obd_stat_print(printstr, "Timer latency", &stat.timer);
+	obd_stat_print(printstr, "Task latency", &stat.task);
+	obd_stat_print(printstr, "Period", &stat.period);
+	obd_stat_print(printstr, "TX time", &stat.tx);
+	obd_stat_print(printstr, "RX time", &stat.rx);
+	obd_stat_print(printstr, "Total time", &stat.total);
+
+	(void)printstr("-----------------------------------------"
+	    "--------------\r\n");
+
+	snprintf(s, sizeof (s),
+	    "Overruns:        %" PRIu32 "\r\n"
+	    "Max pending:     %" PRIu32 "\r\n"
+	    "Dropped:         %" PRIu32 "\r\n",
+	    stat.overruns, stat.max_pending, stat.dropped);
+	(void)printstr(s);
+
+	snprintf(s, sizeof (s),
+	    "Errors:          %" PRIu32 "\r\n"
+	    "Timestamps lost: %" PRIu32 "\r\n",
+	    stat.errors, stat.ts_lost);
+	(void)printstr(s);
 }
 
 /*

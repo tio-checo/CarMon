@@ -318,4 +318,7 @@ extern int obd_autoscan_conf_sr(void *, BOOL);
 
 /* Returns TRUE if OBD module is currently IDLE. FALSE otherwise. */
 extern BOOL obd_is_idle(void);
+
+/* Display autonomous PID acquisition timing statistics. */
+extern void obd_print_diag_info(int (*)(const char *));
 #endif /* __OBD_H */

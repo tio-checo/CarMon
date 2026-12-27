@@ -50,6 +50,10 @@
 #include "ee24.h"
 #endif
 
+#ifdef OBD_MODULE
+#include "obd.h"
+#endif
+
 /* type declarations */
 /* Groups menu and related handler together. */
 typedef struct mon_map_st2menu {
@@ -85,6 +89,7 @@ MON_ST_SD_CARD		/* SD card menu */
 #define MON_DIAG_MAIN_MENU \
     "------------------------\n\r" \
     "[1] SD card\n\r" \
+    "[a] OBD autoscan statistics\n\r" \
     "[g] GPS\n\r" \
     "[e] Dump EEPROM\n\r" \
     "[r] Read pcf8563 registers\n\r" \
@@ -95,6 +100,7 @@ MON_ST_SD_CARD		/* SD card menu */
     "------------------------\n\r" \
     "[1] SD card\n\r" \
     "[3] Read Memory\n\r" \
+    "[a] OBD autoscan statistics\n\r" \
     "[g] GPS\n\r" \
     "[e] Dump EEPROM\n\r" \
     "[t] Display time of the day\n\r" \
@@ -409,6 +415,15 @@ mon_main_menu(unsigned char ch)
 
 		break;
 #endif /*  MCOM_TCP_MODULE */
+
+	/* Autonomous OBD acquisition statistics. */
+	case 'a':
+#ifdef OBD_MODULE
+		obd_print_diag_info(mon_print_str);
+#else
+		mon_print_str("OBD not available\r\n");
+#endif
+		break;
 
 	/* GPS module. */
 	case 'g':
