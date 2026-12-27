@@ -1,5 +1,3 @@
-#include <inttypes.h>
-#include <string.h>
 /*********************************************************************
  *
  * CAN bus analyzer.
@@ -136,15 +134,18 @@
  *********************************************************************/
 
 #include <errno.h>
+#include <inttypes.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "GenericTypeDefs.h"
 
 #include "master_comm.h"
 #include "can_hal.h"
 #include "can_snoop.h"
-#include "rt_light.h"
 #include "utils.h"
+
+#include "esp_timer.h"
 
 /* local constants */
 /* bitmasks specifying what should be sent to master in pass-through mode */
@@ -214,19 +215,20 @@ static struct {
 
 /*
  * Result of timing analysis.
- * time values has resolution of 100us.
+ * Frame intervals are stored in units of 100 us.
  */
 static struct {
-	UINT32 num;	/* number of packets received during analysis. */
-	UINT32 ttotal;	/* total time of analysis. */
+	UINT32 num;		/* Number of received frames. */
+	int64_t start_us;	/* Start time of analysis. */
 
-	UINT32 tmin;	/* min time between two frames. */
-	UINT32 tmax;	/* max time between two frames. */
+	UINT32 tmin;		/* Minimum time between frames. */
+	UINT32 tmax;		/* Maximum time between frames. */
 
-	UINT32 tlast;	/* time since last received packet. */
+	int64_t last_us;	/* Time of last received frame. */
 } can_snoop_time_anal;
 
 /* local functions */
+
 /*
  * Increments number of dropped frames.
  */
@@ -327,38 +329,20 @@ can_snoop_encode_response(can_frame_t *rxm)
 static void
 can_snoop_encode_time_anal_result(void)
 {
-	UINT32 ttime;
-	char tb[10];
+	int64_t ms;
 
-	/* Clean up resulting buffer. */
-	can_snoop_resp_buf[0] = '\0';
+	/* Convert elapsed time to milliseconds. */
+	ms = (esp_timer_get_time() - can_snoop_time_anal.start_us) / 1000;
 
-	/* FNUM */
-	snprintf(tb, sizeof (tb), "%08lX", can_snoop_time_anal.num);
-	strcat(can_snoop_resp_buf, tb);
+	/* Limit elapsed time to the size of the TTIME field. */
+	if (ms > 0xffff)
+		ms = 0xffff;
 
-	/* TTIME - convert to 1ms resolution */
-	ttime = can_snoop_time_anal.ttotal / (1000ULL / RTL_SERVICE_PERIOD);
-
-	if (ttime > 0xffff) {
-		ttime = 0xffff;
-	}
-	snprintf(tb, sizeof (tb), "%04lX", ttime);
-	strcat(can_snoop_resp_buf, tb);
-
-	/* TMIN */
-	if (can_snoop_time_anal.tmin > 0xffff) {
-		can_snoop_time_anal.tmin = 0xffff;
-	}
-	snprintf(tb, sizeof (tb), "%04lX", can_snoop_time_anal.tmin);
-	strcat(can_snoop_resp_buf, tb);
-
-	/* TMAX */
-	if (can_snoop_time_anal.tmax > 0xffff) {
-		can_snoop_time_anal.tmax = 0xffff;
-	}
-	snprintf(tb, sizeof (tb), "%04lX", can_snoop_time_anal.tmax);
-	strcat(can_snoop_resp_buf, tb);
+	/* Encode FNUM, TTIME, TMIN and TMAX. */
+	(void) snprintf(can_snoop_resp_buf, sizeof (can_snoop_resp_buf),
+	    "%08" PRIX32 "%04X%04X%04X", can_snoop_time_anal.num,
+	    (unsigned int)ms, (unsigned int)can_snoop_time_anal.tmin,
+	    (unsigned int)can_snoop_time_anal.tmax);
 }
 
 /*
@@ -556,53 +540,52 @@ can_snoop_data_analysis(can_frame_t *rxm)
 }
 
 /*
- * Timing analysis.
+ * Update timing statistics using the receive ISR timestamp.
  */
 static void
-can_snoop_time_analysis(can_frame_t *rxm)
+can_snoop_time_analysis(uint32_t timestamp_us)
 {
-	UINT32 tdif;
+	int64_t now, rx_us, delta;
 
 	/*
-	 * Do not touch the statistics if the timer has been frozen
-	 * (to protect it from overflow).
+	 * Reconstruct the 64-bit receive time from the 32-bit
+	 * timestamp captured in the receive ISR.
 	 */
-	if (can_snoop_time_anal.ttotal >= 0xfffffffe) {
+	now = esp_timer_get_time();
+	rx_us = now - (uint32_t)((uint32_t)now - timestamp_us);
+
+	/* Ignore frames queued before the analysis started. */
+	if (rx_us < can_snoop_time_anal.start_us)
+		return;
+
+	/* Protect the frame counter against overflow. */
+	if (can_snoop_time_anal.num == UINT32_MAX)
+		return;
+
+	/* The first frame establishes the reference timestamp. */
+	if (can_snoop_time_anal.num++ == 0) {
+		can_snoop_time_anal.last_us = rx_us;
 		return;
 	}
 
-	/* Increment total number of received frames. */
-	can_snoop_time_anal.num++;
+	/* Calculate the interval in units of 100 us. */
+	delta = (rx_us - can_snoop_time_anal.last_us) / 100;
+	can_snoop_time_anal.last_us = rx_us;
 
-	/*
-	 * If this is the first frame received, just capture time
-	 * when the packet arrived.
-	 */
-	if (can_snoop_time_anal.tlast == 0xffffffff) {
-		can_snoop_time_anal.tlast = can_snoop_time_anal.ttotal;
+	/* Limit the interval to the size of the response field. */
+	if (delta > 0xffff)
+		delta = 0xffff;
 
-		return;
-	}
+	/* Update minimum and maximum frame intervals. */
+	if (delta < can_snoop_time_anal.tmin)
+		can_snoop_time_anal.tmin = delta;
 
-	/* Calculate time passed since the last packet was received. */
-	tdif = can_snoop_time_anal.ttotal - can_snoop_time_anal.tlast;
-
-	/* Refresh time of last packet received. */
-	can_snoop_time_anal.tlast = can_snoop_time_anal.ttotal;
-
-	/* Re-calculate statistics. */
-	/* Minimal time between two frames. */
-	if (can_snoop_time_anal.tmin > tdif) {
-		can_snoop_time_anal.tmin = tdif;
-	}
-
-	/* Maximal time between two frames. */
-	if (can_snoop_time_anal.tmax < tdif) {
-		can_snoop_time_anal.tmax = tdif;
-	}
+	if (delta > can_snoop_time_anal.tmax)
+		can_snoop_time_anal.tmax = delta;
 }
 
 /* global functions */
+
 /*
  * Initializes analyzer.
  */
@@ -746,17 +729,17 @@ can_snoop_process_query(char *data, int ln)
 		/* Reset number of packets received during analysis. */
 		can_snoop_time_anal.num = 0;
 
-		/* Reset total time of analysis. */
-		can_snoop_time_anal.ttotal = 0;
+		/* Initialize start time of analysis. */
+		can_snoop_time_anal.start_us = esp_timer_get_time();
 
 		/* Reset min time between two frames. */
-		can_snoop_time_anal.tmin = 0xffffffff;
+		can_snoop_time_anal.tmin = 0xffff;
 
 		/* Reset max time between two frames. */
 		can_snoop_time_anal.tmax = 0;
 
 		/* Initialize time since last received packet. */
-		can_snoop_time_anal.tlast = 0xffffffff;
+		can_snoop_time_anal.last_us = 0;
 
 		break;
 
@@ -775,7 +758,7 @@ can_snoop_process_query(char *data, int ln)
  * Lets received frame undergo process of analysis.
  */
 int
-can_snoop_process_frame(can_frame_t *rxm)
+can_snoop_process_frame(can_frame_t *rxm, uint32_t timestamp_us)
 {
 	switch (can_snoop_mode) {
 	/* Analysis disabled */
@@ -799,7 +782,7 @@ can_snoop_process_frame(can_frame_t *rxm)
 
 	/* 04 - Timing analysis */
 	case SNOOP_MODE_TIME_ANALYSIS:
-		can_snoop_time_analysis(rxm);
+		can_snoop_time_analysis(timestamp_us);
 		break;
 
 	/* Make the compiler happy. */
@@ -809,25 +792,3 @@ can_snoop_process_frame(can_frame_t *rxm)
 
 	return 0;
 }
-
-/*
- * Snoop callback function. Called periodically from the application task.
- * Handles snooping timers.
- */
-void
-can_snoop_cb(void)
-{
-	/*
-	 * If timing analysis in progress, increment timer measuring
-	 * total time of analysis.
-	 */
-	if (can_snoop_mode == SNOOP_MODE_TIME_ANALYSIS) {
-		/* If we are approaching overflow, freeze the timer. */
-		if (can_snoop_time_anal.ttotal >= 0xfffffffe) {
-			return;
-		}
-
-		can_snoop_time_anal.ttotal++;
-	}
-}
-

@@ -38,7 +38,7 @@ firmwaru. Soubory s přístupovými údaji nepublikuj.
   parametry a získat čas z GPS nebo NTP. Bez dostupné karty zůstává
   diagnostika přístupná.
 - Zelené blikání označuje čekání na ECU. Po první úspěšné odpovědi zhasne.
-  [Přehled signalizace](components/rtl/README.md) vysvětluje také červené
+  [Přehled signalizace](components/devices/README.md#signalizace-led) vysvětluje také červené
   záblesky a žlutou indikaci regenerace DPF.
 
 ## TCP diagnostika
@@ -61,28 +61,40 @@ pravidelného zápisu na SD pozastavená.
 
 ## Uspořádání firmwaru
 
-[main/app_main.c](main/app_main.c) spouští na CPU1 úlohu `port_task()`.
-Ta inicializuje desku, RTL, aplikaci a [síť](main/network.c). Mezi průchody
-čeká 10 ms. Periodu dotazů na ECU řídí samostatný časovač autoscanu.
+[app_main()](main/app_main.c) spustí na CPU1 úlohu `port_task()`.
+Ta inicializuje desku, aplikaci, [LED](components/devices/README.md#signalizace-led)
+a [síť](main/network.c). Mezi průchody smyčkou čeká 10 ms. Doba zpracování
+jednotlivých služeb se k této prodlevě přičítá.
+
+| Úloha | Práce |
+| --- | --- |
+| `port_task()` | Zpracování příkazů, režimy loggeru, GPS, LCD a přístup k DLFS |
+| `tcp_task()` | Obsluha socketů na CPU0 a přenos bajtů přes dvě neblokující FIFO |
+| `obd_autoscan_task()` | V autonomním režimu čte PIDy a předává vzorky do fronty |
+| `hb_task()` | Řídí D1 a vnější dvoubarevnou LED |
+
+Periodu autoscanu určuje samostatný časovač `esp_timer`. Každá jeho expirace
+přidá jednu notifikaci úloze autoscanu. Pro kontrolu časových limitů používají
+služby [pomocné funkce](components/platform/include/helpers.h) založené na
+`esp_timer_get_time()`.
 
 | Komponenta | Odpovědnost |
 | --- | --- |
 | [carmon](components/carmon/README.md) | Režimy loggeru, OBD autoscan a zpracování vzorků |
 | [communication](components/communication/README.md) | ISO-TP, Wi-Fi, TCP, diagnostika, NTP a HTTPS |
-| [devices](components/devices/README.md) | EEPROM, RTC, LCD, GPS a microSD |
+| [devices](components/devices/README.md) | LED, EEPROM, RTC, LCD, GPS a microSD |
 | [platform](components/platform/README.md) | Inicializace desky, GPIO a ovladače ESP-IDF |
-| [rtl](components/rtl/README.md) | Periodické přerušení, softwarové časovače a LED |
 | [storage](components/storage/README.md) | Formát DLFS, zápis a čtení logů |
 
 Kvůli vzájemným závislostem sestavuje [CMakeLists.txt](components/carmon/CMakeLists.txt)
-všech šest adresářů jako jednu komponentu ESP-IDF.
+všech pět adresářů jako jednu komponentu ESP-IDF.
 [IMPORT_MANIFEST.json](IMPORT_MANIFEST.json) zachycuje původní import
 z Mercurialu. Aktuální seznam zdrojů určuje CMake.
 
 ## Testy a samostatné aplikace
 
 V kořeni firmwaru spusť `python3 tests/run_host_tests.py`. Testy potřebují
-překladač C a lokální TCP sockety. Ověřují CRC, RTL včetně LED, Wi-Fi,
+překladač C a lokální TCP sockety. Ověřují CRC, časování signalizace LED, Wi-Fi,
 TCP protokol a inicializaci sítě. Náhrady API ESP-IDF neověřují časování
 na desce ani fyzické periferie.
 

@@ -6,7 +6,6 @@
 #include "freertos/task.h"
 #include "carmon_platform.h"
 #include "can_hal.h"
-#include "can_snoop.h"
 #include "carmon.h"
 #include "dlfs.h"
 #include "gps.h"
@@ -17,7 +16,6 @@
 #include "mon.h"
 #include "obd.h"
 #include "pic_core.h"
-#include "rt_light.h"
 #include "network.h"
 #include "ntp.h"
 
@@ -31,30 +29,18 @@ port_task(void *arg)
 	(void)arg;
 
 	ESP_ERROR_CHECK(carmon_board_init());
-	ESP_ERROR_CHECK(rtl_init());
-
 	ESP_ERROR_CHECK(carmon_app_init());
-
 	ESP_ERROR_CHECK(hb_init());
-
-	ESP_ERROR_CHECK(rtl_svc_handler_enable());
-	ESP_LOGI("carmon", "Original RTL started on CPU%d: GPTimer period=%d"
-	    " us; D1=GPIO9", xPortGetCoreID(), RTL_SERVICE_PERIOD);
-
 	ESP_ERROR_CHECK(network_init());
 
 	for (;;) {
 		if (carmon_restart_requested()) {
-			rtl_svc_handler_disable();
 			esp_restart();
 		}
 
 		vTaskDelay(pdMS_TO_TICKS(10));
 
-		/*
-		 * Call service routines which do not need to be called
-		 * from RTL
-		 */
+		/* Handle master communication and core services. */
 		mcom_svc();
 		pcore_svc();
 
@@ -86,12 +72,6 @@ port_task(void *arg)
 			if (cm_get_mode() == CM_MODE_AUTONOMOUS) {
 				continue;
 			}
-
-			/*
-			 * Handle analyzer timing independently
-			 * of reception.
-			 */
-			can_snoop_cb();
 
 			err = 0;
 

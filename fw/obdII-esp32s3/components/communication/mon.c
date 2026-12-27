@@ -27,8 +27,6 @@
 #include "freertos/task.h"
 #endif /* MCOM_TCP_MODULE */
 
-#include "rt_light.h"
-
 #include <errno.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -97,8 +95,6 @@ MON_ST_SD_CARD		/* SD card menu */
     "------------------------\n\r" \
     "[1] SD card\n\r" \
     "[3] Read Memory\n\r" \
-    "[4] Display kstats\n\r" \
-    "[C] Clear kstats\n\r" \
     "[g] GPS\n\r" \
     "[e] Dump EEPROM\n\r" \
     "[t] Display time of the day\n\r" \
@@ -370,16 +366,6 @@ mon_main_menu(unsigned char ch)
 		snprintf(str, sizeof (str), "U1CON:     0x%08X\n\r", U1CON);
 		mon_print_str(str);
 
-		break;
-
-	/* Display RT kstats. */
-	case '4':
-		rtl_svc_display_kstats(mon_print_str);
-		break;
-
-	/* Clear RT kstats. */
-	case 'C':
-		rtl_svc_clear_kstats();
 		break;
 
 	/* display time of the day */

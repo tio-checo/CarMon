@@ -2,7 +2,7 @@
  *
  * Passive CAN to Wi-Fi/GVRET adapter for SavvyCAN.
  * CAN reception runs on CPU1; only the TCP task accesses the socket.
- * No RTL, OBD requests, EEPROM, RTC or SD card are needed.
+ * No OBD requests, EEPROM, RTC or SD card are needed.
  *
  *********************************************************************/
 

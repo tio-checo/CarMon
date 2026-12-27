@@ -24,7 +24,6 @@
 #include "master_comm.h"
 #include "obd.h"
 #include "utils.h"
-#include "rt_light.h"
 
 #include "tcp.h"
 
@@ -176,14 +175,15 @@ static struct obd_can_pid_value {
 } obd_can_pid_values[sizeof (obd_can_map_verso) /
     sizeof (struct obd_can_map)];
 
-/* Sample rate for periodic PID acquisition */
-static rtl_time_t obd_sr;
+/* Sample interval for periodic PID acquisition, in microseconds. */
+static uint32_t obd_sr;
+
 /*
  * Timer used
  *  - during periodic PID acquisition to measure sample time
  *  - to determine last packet when reading permanent DTCs
  */
-static rtl_timer_t *obd_timer;
+static int64_t obd_timer;
 
 /* Number of DTC to be obtained. */
 static int obd_dtc_num;
@@ -776,7 +776,7 @@ obd_ecu_get_dtc(int dn, unsigned char **d, int *ln)
 		 * since lower layer may need to establish communication
 		 * with ECU which takes significantly longer.
 		 */
-		if (ret == EIO || (rtl_timer_expired(obd_timer) && pktn > 0)) {
+		if (ret == EIO || (pktn > 0 && esp_timer_expired(obd_timer))) {
 			/* Operation finished. */
 			in_progress = FALSE;
 
@@ -819,7 +819,7 @@ obd_ecu_get_dtc(int dn, unsigned char **d, int *ln)
 		pktn++;
 
 		/* Re-initialize timer measuring receive timeout. */
-		rtl_timer_init(&obd_timer, OBD_DTC_PKT_TOUT);
+		esp_timer_set(&obd_timer, OBD_DTC_PKT_TOUT);
 
 		return EAGAIN;
 	}
@@ -858,7 +858,7 @@ obd_ecu_get_dtc(int dn, unsigned char **d, int *ln)
 		in_progress = TRUE;
 
 		/* Initialize timer measuring receive timeout. */
-		rtl_timer_init(&obd_timer, OBD_DTC_PKT_TOUT);
+		esp_timer_set(&obd_timer, OBD_DTC_PKT_TOUT);
 
 		ret = EAGAIN;
 	}
@@ -1220,12 +1220,12 @@ obd_comm_ecu_svc(void)
 			 * Configuration is complete. Resume acquisition
 			 * after the next sample interval.
 			 */
-			rtl_timer_init(&obd_timer, obd_sr);
+			esp_timer_set(&obd_timer, obd_sr);
 
 			obd_ecu_st = OBD_ECU_ST_WAIT4SAMPLETIME;
 		} else {
 			/* Re-initialize sample rate timer. */
-			rtl_timer_init(&obd_timer, obd_sr);
+			esp_timer_set(&obd_timer, obd_sr);
 
 			obd_ecu_st = OBD_ECU_ST_WAIT4SAMPLETIME;
 		}
@@ -1314,11 +1314,11 @@ obd_comm_ecu_svc(void)
 			break;
 		}
 
-		if (!rtl_timer_expired(obd_timer))
+		if (!esp_timer_expired(obd_timer))
 			break;
 
 		/* Re-initialize sample rate timer. */
-		rtl_timer_init(&obd_timer, obd_sr);
+		esp_timer_set(&obd_timer, obd_sr);
 
 		/* Ask ECU for another PID value. */
 		obd_ecu_st = OBD_ECU_ST_GETPID;
@@ -1758,7 +1758,7 @@ obd_autoscan_conf_mode(BOOL mode)
 	if (mode) {
 	/* Activate PID autoscan mode. */
 		/* Initialize sample rate timer. */
-		rtl_timer_init(&obd_timer, obd_sr);
+		esp_timer_set(&obd_timer, obd_sr);
 
 		obd_ecu_st = OBD_ECU_ST_GETPID;
 	} else {
@@ -2030,11 +2030,9 @@ obd_init(void)
 
 	/* Set default sample rate during periodic PID acquisition to 50ms. */
 	obd_sr = 50 * 1000;
-	obd_timer = NULL;
-	err = rtl_timer_init(&obd_timer, 0);
-	if (err != 0) {
-		return (err);
-	}
+
+	/* Timer initially expired. */
+	esp_timer_set(&obd_timer, 0);
 
 	/*
 	 * Keep the queue control structure in internal RAM.

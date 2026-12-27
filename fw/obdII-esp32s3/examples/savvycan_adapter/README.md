@@ -9,7 +9,7 @@ bitrate is **500 kbit/s**. It sends neither frames nor ACKs onto the CAN bus.
 
 The application directly compiles `board.c`, `can_twai.c`, `wifi.c` and
 the new `components/communication/gvret.c` codec from the main project.
-These files are shared, not copied. The adapter does not use RTL, the
+These files are shared, not copied. The adapter does not use the
 CarMon master protocol, OBD/ISO-TP, EEPROM, RTC or SD.
 
 A single task on CPU1 handles CAN. The shared backend remains in

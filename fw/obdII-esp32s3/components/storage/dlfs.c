@@ -712,10 +712,8 @@ dlfs_read_sectors(unsigned long long secaddr, void *data, size_t count)
 }
 
 /*
- * Writes data to the file.
- * It is non-blocking function, so can be called from interrupt
- * context. Sectors are flushed to the media by upper layer
- * called from main application.
+ * Append data to the cache. port_task() serializes writes and
+ * flushes pending sectors to the SD card.
  *
  * Returns: number of bytes successfully written.
  */
@@ -885,11 +883,7 @@ dlfs_flush_ul_svc(void)
 
 	cbi = dlfs_ul_flush_buf_num;
 
-	/*
-	 * Nothing to be done.
-	 * Check must be atomic operation, since 'dirty' flag
-	 * is also manipulated from interrupt context.
-	 */
+	/* Return if no sector is waiting to be written. */
 	if (!dlfs_buf_cache[cbi].dirty) {
 		return;
 	}
@@ -913,11 +907,7 @@ dlfs_flush_ul_svc(void)
 	/* Monitor next cache entry. */
 	dlfs_ul_flush_buf_num = (cbi + 1) % DLFS_BUF_CACHE_SIZE;
 
-	/*
-	 * Buffer flushed to the media, mark it as 'available'.
-	 * Set must be atomic operation, since 'dirty' flag
-	 * is also manipulated from interrupt context.
-	 */
+	/* Release this cache entry for reuse. */
 	dlfs_buf_cache[cbi].dirty = FALSE;
 }
 

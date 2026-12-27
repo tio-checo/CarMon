@@ -1,6 +1,6 @@
 /*********************************************************************
  *
- * Single-client TCP transport and RTL FIFO interface.
+ * Single-client TCP transport and FIFO interface to port_task().
  *
  *********************************************************************/
 
@@ -18,12 +18,12 @@
  */
 extern esp_err_t tcp_server_init(uint16_t);
 
-/* RTL-only, nonblocking character interface. */
+/* Nonblocking character interface for port_task(). */
 extern int tcp_getchar(unsigned char *);
 extern int tcp_putchar(unsigned char, BOOL);
 extern BOOL tcp_is_connected(void);
 
-/* RTL resets protocol state before acknowledging a new TCP session. */
+/* port_task() resets protocol state before acknowledging a new TCP session. */
 extern BOOL tcp_session_changed(void);
 extern void tcp_session_ack(void);
 

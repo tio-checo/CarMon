@@ -15,8 +15,8 @@
 #include "can_hal.h"
 #include "can_snoop.h"
 #include "can_twai.h"
+#include "helpers.h"
 #include "obd.h"
-#include "rt_light.h"
 #include "utils.h"
 
 #include "esp_timer.h"
@@ -113,8 +113,8 @@ static UINT32 can_filter;
 /* Filter mask. */
 static UINT32 can_filter_mask;
 
-/* OBD RX timeout timer */
-static rtl_timer_t *can_obd_rx_to_timer;
+/* OBD RX timeout timer, in microseconds */
+static int64_t can_obd_rx_to_timer;
 
 /* local functions */
 
@@ -275,6 +275,7 @@ can_receive(can_frame_t *frame, int timeout_ms)
 {
 	can_frame_t rxm;
 	int64_t deadline, remaining;
+	uint32_t timestamp_us;
 	int wait_ms, err;
 
 	if (frame == NULL || timeout_ms < 0) {
@@ -293,7 +294,7 @@ can_receive(can_frame_t *frame, int timeout_ms)
 	wait_ms = timeout_ms;
 
 	for (;;) {
-		err = can_twai_receive(&rxm, wait_ms);
+		err = can_twai_receive_timed(&rxm, &timestamp_us, wait_ms);
 		if (err != 0 && err != ETIMEDOUT) {
 			return (err);
 		}
@@ -307,7 +308,7 @@ can_receive(can_frame_t *frame, int timeout_ms)
 			if (CAN_GET_MODE == MODE_LISTEN_ALL_MESSAGES ||
 			    rxm.msgEID.IDE == ((can_filter_mode >> 1) & 1)) {
 				/* Let the received frame undergo analysis. */
-				can_snoop_process_frame(&rxm);
+				can_snoop_process_frame(&rxm, timestamp_us);
 
 				/*
 				 * Record CAN activity and process passive
@@ -352,9 +353,8 @@ can_conf_apply(void)
 
 	can_faulted = TRUE;
 
-	if (can_obd_rx_to_timer != NULL) {
-		rtl_timer_init(&can_obd_rx_to_timer, 0);
-	}
+	/* Cancel any pending OBD response timeout. */
+	esp_timer_set(&can_obd_rx_to_timer, 0);
 
 	err = can_twai_configure(CAN_GET_MODE, can_speeds[can_speed],
 	    can_filter_mode, can_filter, can_filter_mask);
@@ -549,8 +549,6 @@ can_configure(int mode, int speed, int filter_mode, UINT32 filter,
 int
 can_init(void)
 {
-	int err;
-
 	/* Default is "Listen Only" communication mode. */
 	CAN_SET_MODE(MODE_LISTEN_ONLY);
 
@@ -578,12 +576,8 @@ can_init(void)
 	/* Initialize CAN analyzer. */
 	can_snoop_init();
 
-	/* Initialize CAN OBD RX timer. */
-	can_obd_rx_to_timer = NULL;
-	err = rtl_timer_init(&can_obd_rx_to_timer, 0);
-	if (err != 0) {
-		return (err);
-	}
+	/* Initialize CAN OBD RX timer - initially expired. */
+	esp_timer_set(&can_obd_rx_to_timer, 0);
 
 	/*
 	 * Initialize CAN module.
@@ -605,9 +599,8 @@ can_suspend(void)
 
 	can_faulted = err != 0;
 
-	if (can_obd_rx_to_timer != NULL) {
-		rtl_timer_init(&can_obd_rx_to_timer, 0);
-	}
+	/* Cancel any pending OBD response timeout. */
+	esp_timer_set(&can_obd_rx_to_timer, 0);
 
 	if (err != 0) {
 		return (EIO);
@@ -841,7 +834,7 @@ can_obd_send(unsigned char *data, int ln)
 	/* Packet sent out successfully, wait for response. */
 	if (ret == 0) {
 		/* Arm Rx timer */
-		rtl_timer_init(&can_obd_rx_to_timer, CAN_OBD_RX_TIMEOUT);
+		esp_timer_set(&can_obd_rx_to_timer, CAN_OBD_RX_TIMEOUT);
 	}
 
 	return ret;
@@ -882,7 +875,7 @@ can_obd_recv(unsigned char **data, int *ln)
 
 	can_frame_t frame;
 	can_frame_t *rxm = &frame;
-	rtl_time_t remaining;
+	int64_t remaining;
 	int timeout_ms, err;
 	int id, ft;
 	int dln, i;
@@ -893,19 +886,15 @@ can_obd_recv(unsigned char **data, int *ln)
 	for (;;) {
 		/*
 		 * Keep the response timeout started by can_obd_send().
-		 * The RTL timer contains the number of remaining ticks.
+		 * All frames share the same response timeout.
 		 */
-		remaining = can_obd_rx_to_timer->tout;
+		remaining = esp_timer_remaining(can_obd_rx_to_timer);
 		if (remaining == 0) {
 			return (EIO);
 		}
 
-		/*
-		 * Convert remaining RTL ticks to milliseconds.
-		 * Round up so a partial millisecond is retained.
-		 */
-		timeout_ms = (int)(((uint64_t)remaining *
-		    RTL_SERVICE_PERIOD + 999) / 1000);
+		/* Round remaining microseconds to milliseconds. */
+		timeout_ms = (int)((remaining + 999) / 1000);
 
 		err = can_receive(&frame, timeout_ms);
 		if (err != 0) {
@@ -1070,6 +1059,5 @@ can_obd_recv(unsigned char **data, int *ln)
 BOOL
 can_obd_rx_active(void)
 {
-	return (can_obd_rx_to_timer != NULL &&
-	    !rtl_timer_expired(can_obd_rx_to_timer));
+	return (!esp_timer_expired(can_obd_rx_to_timer));
 }

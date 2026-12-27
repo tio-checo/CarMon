@@ -24,13 +24,20 @@ a jeho podadresářích. Pravidla budeme průběžně doplňovat.
 
 ### Architektura a kontext vykonávání
 
-- V současné etapě zachovej původní RTL a jeho periodu 500 µs.
-- `mcom_svc()` a `pcore_svc()` nyní běží pod RTL v periodickém přerušení
-  na CPU1. TCP úloha na CPU0 předává bajty přes RX/TX FIFO.
-- Čtení a zápis znaků mezi RTL a FIFO musí být neblokující.
-- Přesun komunikace do aplikační úlohy je odložené téma, nikoli schválená
-  součást nynější implementace. Proveď jej až podle příslušného zadání.
-- Změnu kontextu vykonávání služby nepovažuj za pouhou výměnu transportu.
+- `port_task()` na CPU1 volá `mcom_svc()` a `pcore_svc()`. Sockety obsluhuje
+  `tcp_task()` na CPU0. Zachovej neblokující přenos bajtů přes RX/TX FIFO.
+- V autonomním režimu obsluhuje CAN úloha `obd_autoscan_task()`. Časovač
+  `esp_timer` jí předává počítané notifikace. Vzorky s časem příjmu předává
+  úloha přes frontu do `port_task()`. Před interaktivním přístupem k CAN
+  musí autoscan dokončit rozpracovaný dotaz a uvolnit sběrnici.
+- Přístup k DLFS a kartě SD soustřeď v `port_task()`. Úloha HTTPS přebírá
+  sestavené dávky z vyrovnávací paměti.
+- Signalizaci LED řídí `hb_task()`. Režim a barvu nastavuj přes `hb_mode()`.
+- Pro časové limity používej monotónní čas v mikrosekundách a funkce
+  z `components/platform/include/helpers.h`. Systémový čas slouží
+  k časovým značkám záznamů.
+- Při přesunu služby mezi úlohami nebo do přerušení zkontroluj vlastnictví
+  sdílených dat a případná blokující volání.
 
 ### Ověřování a předávání práce
 
@@ -44,9 +51,9 @@ a jeho podadresářích. Pravidla budeme průběžně doplňovat.
 
 Následující položky jsou otevřené otázky, nikoli závazná pravidla.
 
-### Rozdělení práce mezi RTL a FreeRTOS
+### Úlohy FreeRTOS a obsluha přerušení
 
-- [DOPLNIT] Které služby zůstanou v přerušení a které poběží v úlohách?
+- [DOPLNIT] Které operace provádět přímo v callbacku ovladače a které předat úloze?
 - [DOPLNIT] CPU affinity, priority úloh, jejich periody a velikosti zásobníků.
 - [DOPLNIT] Povolená doba vykonávání ISR a způsob jejího měření.
 

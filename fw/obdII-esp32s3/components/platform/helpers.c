@@ -2,8 +2,7 @@
 #include <stdint.h>
 #include "helpers.h"
 
-/* ESP-IDF owns wall-clock time. Never replace time/gettimeofday/settimeofday
- * or advance it by counting RTL interrupts. */
+/* ESP-IDF maintains wall-clock time. Keep this legacy entry point. */
 int updatetimeofday(time_t us) { (void)us; return 0; }
 int get_curr_hrtime(struct timeval *tv)
 {

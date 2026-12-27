@@ -8,14 +8,12 @@ import tempfile
 root = Path(__file__).resolve().parents[1]
 compiler = shlex.split(os.environ.get("CC", "cc"))
 includes = [root/"components"/name/"include" for name in
-            ("platform", "rtl", "communication", "carmon", "devices", "storage")]
+            ("platform", "communication", "carmon", "devices", "storage")]
 with tempfile.TemporaryDirectory(prefix="carmon-host-tests-") as directory:
     for name, sources, extra in (
         ("crc", ["tests/test_crc.c", "components/platform/utils.c"], []),
         ("heartbeat", ["tests/test_heartbeat.c"],
          ["-I"+str(root/"tests/host_idf"), "-std=c11", "-Wall", "-Wextra", "-Werror"]),
-        ("rtl", ["tests/test_rtl.c", "components/rtl/rt_light.c"],
-         ["-I"+str(root/"tests/host_idf"), "-Wno-pointer-to-int-cast"]),
     ):
         exe = Path(directory)/name
         command = compiler + extra + ["-I"+str(p) for p in includes]

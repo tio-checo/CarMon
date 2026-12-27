@@ -50,8 +50,6 @@
 #include "rfid.h"
 #endif
 
-#include "rt_light.h"
-
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 
@@ -140,19 +138,18 @@ static uint8_t mcom_response_queue_storage[
     MCOM_RESPONSE_QUEUE_SIZE * sizeof (mcom_response_t *)];
 
 /* local functions */
-/* Quit the application, jump to bootloader. */
+/* Request a restart. */
 static void mcom_jump_to_bootloader(void);
 static void mcom_reset(void);
 static int mcom_append_response(mcom_response_t *);
 
 /*
- * Quit the application, jump to bootloader.
+ * Request a normal restart from port_task().
+ * ROM download mode still requires the BOOT strap.
  */
 static void
 mcom_jump_to_bootloader(void)
 {
-    /* Restart from the owner task, never from the RTL interrupt. This enters
-     * normal ESP boot; ROM download mode still requires the BOOT strap. */
     carmon_request_restart();
 }
 
@@ -504,11 +501,9 @@ mcom_decode_packet(void)
 		mcom_suspend_fl = TRUE;
 		break;
 
-	/* Quit the application, jump to bootloader */
+	/* Request a restart on the next pass through port_task(). */
 	case MCOM_CMD_QUIT:
 		mcom_jump_to_bootloader();
-
-		/* NOT REACHED */
 		break;
 
 	/* should not happen, but... */
@@ -1126,10 +1121,7 @@ mcom_init(void)
 #endif
 
 	mcom_reset();
-#if 0
-	/* Register service and enable it. */
-	rtl_svc_init("MasterCom", mcom_svc, TRUE, FALSE);
-#endif
+
 	return 0;
 }
 

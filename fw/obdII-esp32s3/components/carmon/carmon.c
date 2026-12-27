@@ -25,11 +25,11 @@
 #include "ee24.h"
 #include "gps.h"
 #include "heartbeat.h"
+#include "helpers.h"
 #include "lcd_term.h"
 #include "master_comm.h"
 #include "obd.h"
 #include "pic_core.h"
-#include "rt_light.h"
 #include "utils.h"
 
 #include "esp_log.h"
@@ -90,7 +90,7 @@ static int64_t cm_dpf_time;
 /* car state - bit mask */
 static unsigned int cm_car_state;
 
-/* Hardware error flags shared between tasks and RTL. */
+/* Hardware error flags shared by the application and heartbeat tasks. */
 static _Atomic unsigned int cm_errors;
 
 /* car state values */
@@ -138,8 +138,8 @@ static BOOL cm_log_available;
 /* Set to TRUE once the first ECU PID is logged to the log device. */
 static BOOL cm_ecu_pid_logged;
 
-/* Used for periodic log of dlfs kstats. */
-static rtl_timer_t *cm_log_timer;
+/* Timer for the DLFS statistics log, in microseconds. */
+static int64_t cm_log_timer;
 
 /* local functions */
 
@@ -1196,12 +1196,12 @@ cm_main_svc(void)
 	cm_dpf_time_update();
 
 	/*
-	 * Start periodically log dlfs kstats once connection to ECU
-	 * has been established.
+	 * Periodically log DLFS statistics once communication
+	 * with the ECU has been established.
 	 */
 	if (cm_log_enabled() && cm_ecu_pid_logged &&
-	    rtl_timer_expired(cm_log_timer)) {
-		rtl_timer_init(&cm_log_timer, CM_LOG_PERIOD);
+	    esp_timer_expired(cm_log_timer)) {
+		esp_timer_set(&cm_log_timer, CM_LOG_PERIOD);
 
 		cm_log_dlfs_kstat();
 	}
@@ -1439,11 +1439,8 @@ cm_init(void)
 
 	cm_dpf_time = esp_timer_get_time();
 
-	/* Used for periodic log of dlfs kstats. */
-	return (rtl_timer_init(&cm_log_timer, CM_LOG_PERIOD));
+	/* Schedule the first DLFS statistics log. */
+	esp_timer_set(&cm_log_timer, CM_LOG_PERIOD);
 
-#if 0
-	/* Register and enable main service routine. */
-	rtl_svc_init("CarMon", cm_main_svc, TRUE, TRUE);
-#endif
+	return (0);
 }

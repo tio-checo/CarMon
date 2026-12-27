@@ -36,7 +36,7 @@ extern int pcore_init(void);
 /* PIC core service routine */
 extern int pcore_svc(void);
 
-/* Reset pending protocol work from the RTL owner. */
+/* Reset pending protocol work from port_task(). */
 extern void pcore_reset(void);
 
 /* Processes query from master targeted to PIC core module */

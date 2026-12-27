@@ -1,5 +1,5 @@
 # Compile the board, CAN and Wi-Fi backends from the main project.
-# Do not pull in the tester, its RTL services, or other peripherals.
+# Do not pull in the tester or unrelated peripherals.
 set(carmon_root "${CMAKE_CURRENT_LIST_DIR}/../../..")
 
 idf_component_register(

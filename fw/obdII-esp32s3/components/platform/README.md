@@ -1,8 +1,7 @@
 # Platforma ESP32-S3
 
 [board.c](esp32s3/board.c) připravuje desku. [app.c](esp32s3/app.c)
-inicializuje sběrnice, periferie a aplikační služby před spuštěním
-periodického přerušení RTL.
+inicializuje sběrnice, periferie a aplikační služby v úloze `port_task()`.
 
 | Funkce | GPIO |
 | --- | --- |
@@ -26,15 +25,24 @@ Chyby jednotlivých zařízení EEPROM a RTC nastaví `CM_ERR_EEPROM` nebo
 Přímé příkazy `Pi` a `PI` pro přístup na I²C nejsou podporované.
 [utils.c](utils.c) počítá CRC softwarově.
 
+## Časování
+
+V [helpers.h](include/helpers.h) ukládá `esp_timer_set()` okamžik expirace
+jako `int64_t` v mikrosekundách od startu. `esp_timer_expired()` jej porovnává
+s monotónním časem a `esp_timer_remaining()` vrací zbývající čas, po expiraci
+nulu. Jde o pomocné funkce projektu. Nevyžadují periodické přerušení.
+
 ## CAN
 
 [can_twai.c](esp32s3/can_twai.c) obsluhuje řadič TWAI. Přijímací callback
-předává rámce do fronty. Při vysílání čeká volající na binární semafor
+ukládá do fronty rámce s časem příjmu v mikrosekundách. Při vysílání čeká volající na binární semafor
 od callbacku dokončení přenosu. Ovladač řeší také timeout vysílání
 a stav BUS_OFF. Přístup k řadiči musí volající koordinovat podle režimu
 loggeru.
 
 [can_hal.c](can_hal.c) obsahuje rozhraní pro interaktivní CAN a OBD.
+[Časová analýza](../carmon/can_snoop.c) počítá rozestupy z časů příjmu
+zpracovaných rámců. Při přeplnění fronty mohou některé rámce chybět.
 Autonomní autoscan používá [ISO-TP](../communication/can_isotp.c).
 
 [Hlavní README](../../README.md)

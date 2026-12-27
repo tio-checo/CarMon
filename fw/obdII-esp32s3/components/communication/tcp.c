@@ -1,7 +1,7 @@
 /*********************************************************************
  *
- * TCP transport for the original RTL master protocol.
- * All sockets belong to tcp_task. No socket API is called from RTL.
+ * TCP transport for the CarMon master protocol.
+ * tcp_task() owns the sockets. port_task() processes the protocol.
  *
  *********************************************************************/
 
@@ -30,9 +30,9 @@ static bool tcp_started;
 static uint16_t tcp_port;
 
 /*
- * Single producer/single consumer queues. RX: TCP -> RTL, TX: RTL -> TCP.
- * Publish bytes with release/acquire ordering across the two CPUs. No locks,
- * allocation or socket calls are needed in the periodic interrupt.
+ * Each FIFO has one producer and one consumer. tcp_task() fills RX
+ * and drains TX. port_task() drains RX and fills TX. Release/acquire
+ * ordering publishes the bytes across the two CPUs.
  */
 _Static_assert(sizeof (unsigned int) == 4, "FIFO indices must be 32-bit");
 struct tcp_fifo {
@@ -74,7 +74,7 @@ tcp_fifo_get(struct tcp_fifo *fifo, unsigned char *ch)
 	return 0;
 }
 
-/* RTL-facing API: 0 means accepted, EAGAIN means try again next tick. */
+/* Nonblocking FIFO access for port_task(). Retry later on EAGAIN. */
 int
 tcp_getchar(unsigned char *ch)
 {
@@ -84,7 +84,7 @@ tcp_getchar(unsigned char *ch)
 int
 tcp_putchar(unsigned char ch, BOOL block)
 {
-	(void)block; /* Always nonblocking, including calls from an ISR. */
+	(void)block; /* Keep the legacy argument but never block. */
 	return tcp_is_connected() ? tcp_fifo_put(&tcp_tx, ch) : 0;
 }
 
@@ -107,8 +107,9 @@ tcp_session_ack(void)
 }
 
 /*
- * Called by TCP before exposing a new client. RTL resets its protocol state
- * first; only then may TCP clear both queues while RTL sees disconnected.
+ * Keep the connection hidden until port_task() resets the protocol
+ * and acknowledges the new session. Then clear both FIFOs before
+ * making the client visible to port_task().
  */
 static bool
 tcp_session_start(void)
@@ -173,7 +174,7 @@ tcp_open_listener(void)
  * connection is closed explicitly, rather than left waiting in the backlog.
  *
  * Stop reading the socket when RX FIFO is full. Preserve unsent TX bytes
- * across short writes; neither direction waits inside the RTL interrupt.
+ * across short writes.
  */
 static void
 tcp_serve(int listener, uint32_t generation)

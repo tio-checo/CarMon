@@ -1,4 +1,3 @@
-#include <stdio.h>
 /*********************************************************************
  *
  * Support for 24Cxx I2C EEPROM.
@@ -16,13 +15,13 @@
 
 #include <ctype.h>
 #include <errno.h>
-#include <sys/time.h>
+#include <stdio.h>
 #include <string.h>
+#include <sys/time.h>
 #include <time.h>
 
 #include "master_comm.h"
 #include "ee24.h"
-#include "rt_light.h"
 #include "utils.h"
 
 #include "driver/i2c_master.h"

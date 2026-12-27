@@ -68,10 +68,7 @@ carmon_app_init(void)
 		    "DLFS media attached; legacy format not verified");
 	}
 
-	/*
-	 * Initialize the ported services while the RTL timer
-	 * is still stopped.
-	 */
+	/* Initialize application services from port_task(). */
 	INIT(mcom_init());
 	INIT(pcore_init());
 	INIT(can_init());

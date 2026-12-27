@@ -19,7 +19,7 @@ The build directly compiles these main-project sources:
 - headers defining GPIO pins, CAN frames, OBD services and PID numbers.
 
 Sources are shared, not copied. The simulator does not use `can_hal.c`,
-`obd.c`, RTL, EEPROM, RTC or SD. Those peripherals are not required.
+`obd.c`, EEPROM, RTC or SD. Those peripherals are not required.
 Local `main/ecu_sim_pid.c` supplies the simulated OBD payloads, independently
 of CAN framing and ISO-TP segmentation.
 

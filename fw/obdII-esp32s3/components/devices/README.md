@@ -36,4 +36,33 @@ zkontrolovat klávesou `g` v diagnostice.
 Používá čtyřbitové SDMMC. CLK je na GPIO14, CMD na GPIO21 a datové vodiče
 D0 až D3 postupně na GPIO13, GPIO12, GPIO48 a GPIO47.
 
+## Signalizace LED
+
+Úloha [hb_task()](heartbeat.c) na CPU1 každých 10 ms vyhodnotí stav LED
+podle monotónního času. Režim a barvu nastavuje [hb_mode()](include/heartbeat.h).
+Opakované nastavení stejného režimu a časování zachová fázi blikání.
+
+D1 na desce (GPIO9, aktivní v nule) sleduje běžný stav heartbeat.
+Chybové záblesky se zobrazují pouze na vnější dvoubarevné LED
+(GPIO10 zelená, GPIO11 červená).
+
+Při bezchybném startu se ihned použije běžná indikace. Zelená bliká při
+čekání na ECU a zhasne po úspěšném načtení PIDu. Žlutá vzniká současným
+rozsvícením obou barev a indikuje možnou regeneraci DPF podle teploty
+výfukových plynů.
+
+Při chybě během startu má prvních devět sekund přednost červená.
+Třísekundová sekvence se třikrát opakuje. Každý záblesk trvá 100 ms.
+
+| Část sekvence | Červené záblesky | Chyba |
+| --- | --- | --- |
+| 1. sekunda | 1 | SD karta |
+| 2. sekunda | 2 | EEPROM |
+| 3. sekunda | 3 | RTC |
+
+Při souběhu chyb se zobrazí všechny příslušné skupiny. V čase vyhrazeném
+pro zařízení bez chyby zůstane LED zhasnutá. Pokud nová chyba SD vznikne
+až za provozu, signalizuje ji jeden červený záblesk každé tři sekundy
+po dobu až deseti minut. Mezi záblesky pokračuje běžná indikace.
+
 [Hlavní README](../../README.md)

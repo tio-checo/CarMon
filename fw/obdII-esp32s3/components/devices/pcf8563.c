@@ -1,4 +1,3 @@
-#include <stdio.h>
 /*********************************************************************
  *
  * Support for PCF8563 I2C real-time clock.
@@ -7,14 +6,14 @@
 
 #include <ctype.h>
 #include <errno.h>
-#include <sys/time.h>
+#include <stdio.h>
 #include <string.h>
+#include <sys/time.h>
 #include <time.h>
 
 
 #include "master_comm.h"
 #include "pcf8563.h"
-#include "rt_light.h"
 
 #include "driver/i2c_master.h"
 

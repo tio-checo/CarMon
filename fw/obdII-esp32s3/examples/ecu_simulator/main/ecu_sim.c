@@ -103,7 +103,7 @@ ecu_sim_process_request(const uint8_t *request, int ln)
 /*
  * This task is the only owner of the CAN backend.
  * Keep initialization on CPU1 so that its CAN interrupt is allocated
- * on the same CPU as in the main application. No RTL timer is needed.
+ * on the same CPU as in the main application.
  */
 static void
 ecu_sim_task(void *arg)

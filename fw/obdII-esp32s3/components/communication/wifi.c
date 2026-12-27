@@ -1,7 +1,7 @@
 /*********************************************************************
  *
  * Wi-Fi station connection/recovery and standalone access point.
- * All connection attempts and diagnostic output run in a task, not RTL.
+ * The Wi-Fi task handles connection attempts and diagnostic output.
  *
  *********************************************************************/
 
