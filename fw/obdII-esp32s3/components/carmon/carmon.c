@@ -736,51 +736,6 @@ cm_autonomous_svc(void)
 	 * Prepare the device for working in autonomous mode.
 	 * Switch to 'assisted mode' in case initialization fails.
 	 */
-#if 0
-	case CM_AUTO_ST_INIT: {
-		int sr_ln, pidg_ln;
-		unsigned char *sr_pv, *pidg_pv;
-
-		/* Re-load nv state from EEPROM. */
-		if (ee24_nv_state_valid()) {
-			unsigned char *nv_state = ee24_get_nv_state();
-
-			/* Distance in km since the last DPF rejuvenation. */
-			cm_stv.dpf_dist = (nv_state[0] * 256 + nv_state[1]) *
-			    CM_DPF_DIST_CONV;
-		}
-
-		/*
-		 * Configure PID autoscan mode from EEPROM parameters.
-		 * Fallback to default values in case EEPROM content is invalid.
-		 */
-		if ((ee24_getpar(CM_EEPAR_SR, &sr_ln, &sr_pv) == 0) &&
-		    (ee24_getpar(CM_EEPAR_PIDG, &pidg_ln, &pidg_pv) == 0) &&
-		    (obd_autoscan_conf_sr(sr_pv, FALSE) == 0) &&
-		    (obd_autoscan_conf_pidg(pidg_pv, pidg_ln, FALSE) == 0) &&
-		    (obd_autoscan_conf_mode(TRUE) == 0)) {
-			/* Autonomous mode successfully initialized. */
-			err = 0;
-			cm_auto_st = CM_AUTO_ST_RUNNING;
-		} else if ((obd_autoscan_conf_sr(CM_AUTOSCAN_SR, TRUE) == 0) &&
-		    (obd_autoscan_conf_pidg(CM_AUTOSCAN_PIDG,
-		    sizeof (CM_AUTOSCAN_PIDG) - 1, TRUE) == 0) &&
-		    (obd_autoscan_conf_mode(TRUE) == 0)) {
-
-			/* Autonomous mode successfully initialized. */
-			err = 0;
-			cm_auto_st = CM_AUTO_ST_RUNNING;
-		} else {
-			/* Initialization failed. Fall back to assisted mode. */
-			err = EINVAL;
-			cm_mode = cm_next_mode = CM_MODE_ASSISTED;
-		}
-
-		/* Send result of the operation to the master. */
-		cm_send_change_mode_result_to_master(err);
-
-	} break;
-#else /* 0 */
 	case CM_AUTO_ST_INIT: {
 		int pidg_ln;
 		unsigned char *pidg_pv;
@@ -824,7 +779,7 @@ cm_autonomous_svc(void)
 		cm_send_change_mode_result_to_master(err);
 
 	} break;
-#endif /* 0 */
+
 	/*
 	 * Autonomous mode running...
 	 * Run until mode transition is requested.

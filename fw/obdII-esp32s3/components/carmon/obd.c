@@ -27,8 +27,6 @@
 #include "obd.h"
 #include "utils.h"
 
-#include "tcp.h"
-
 #include "esp_err.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -103,9 +101,6 @@ static StaticQueue_t obd_autoscan_sample_queue_control;
 /* Type of lower communication layer */
 static OBD_COMM_MODE obd_comm_mode;
 
-/* TRUE if OBD layer received CAN frame; FALSE otherwise. */
-static BOOL obd_can_frame_received;
-
 /* pointer to lower layer functions for sending/receiving OBD packet */
 static int (*obd_send)(unsigned char *data, int ln);
 static int (*obd_recv)(unsigned char **data, int *ln);
@@ -118,23 +113,17 @@ static _Atomic(BOOL) ecu_online = FALSE;
  */
 static obd_pid_groups_t	obd_pid_groups;
 
+/* PID requested by a single master command. */
+static unsigned char obd_pid;
+
 /* "freeze frame" number */
 static int obd_freeze_frame_num;
-/* TRUE activates auto-scan mode */
-static BOOL obd_autoscan_run;
-/* TRUE instructs OBD module to enter idle mode. */
-static BOOL obd_goto_idle_flag;
-/* If TRUE, ACK is sent to master after idle mode si entered. */
-static BOOL obd_send_ack_when_idle;
 
 /* OBD ECU state machine */
 static enum {
 	OBD_ECU_ST_IDLE = 0,	/* machine idle */
 	OBD_ECU_ST_GETPID,	/* ask for PID value */
 	OBD_ECU_ST_SENDPID,	/* send PID value to master */
-	OBD_ECU_ST_NEXTPID,	/* move to the next PID */
-	OBD_ECU_ST_WAIT4CANACTIVE2,	/* wait for CAN bus activity */
-	OBD_ECU_ST_WAIT4SAMPLETIME,	/* wait for sample time */
 	OBD_ECU_ST_GETPERMDTC,	/* get confirmed DTC */
 	OBD_ECU_ST_SENDDTC,	/* send DTC to master */
 	OBD_ECU_ST_RESETDTC,	/* Reset/clear DTCs, freeze frames, ... */
@@ -187,11 +176,7 @@ static struct obd_can_pid_value {
 /* Sample interval for periodic PID acquisition, in microseconds. */
 static uint32_t obd_sr;
 
-/*
- * Timer used
- *  - during periodic PID acquisition to measure sample time
- *  - to determine last packet when reading permanent DTCs
- */
+/* Timer used to determine the last packet when reading permanent DTCs. */
 static int64_t obd_timer;
 
 /* Number of DTC to be obtained. */
@@ -1148,46 +1133,17 @@ obd_comm_ecu_svc(void)
 
 	int i, curr_pid, curr_mode;
 
-	BOOL master_connected;
-
-	master_connected = tcp_is_connected();
-
 	switch (obd_ecu_st) {
 	/* machine idle */
-	case OBD_ECU_ST_IDLE: {
-		int err;
-
-		/*
-		 * If asked by master to enter idle mode, then let it
-		 * know idle mode has just been entered.
-		 */
-		obd_goto_idle_flag = FALSE;
-
-		if (obd_send_ack_when_idle) {
-			/*
-			 * Save the last PID values before acknowledging
-			 * the stop request.
-			 */
-			err = cm_log_sync();
-			obd_send_ack_when_idle = FALSE;
-
-			if (err == 0) {
-				obd_send_ack_response_to_master();
-			} else {
-				obd_send_nak_response_to_master(
-				    mcom_err_translate(err));
-			}
-		}
-
+	case OBD_ECU_ST_IDLE:
 		break;
-	}
 
 	/* ask ECU for either current or "freeze frame" PID value */
 	case OBD_ECU_ST_GETPID:
-		curr_pid = obd_autoscan_get_curr_pid();
+		curr_pid = obd_pid;
 		curr_mode = OBD_GET_MODE_FROM_PID(curr_pid);
 
-		/* Wait until pid value is received or error occurs. */
+		/* Wait until PID value is received or error occurs. */
 		ret = obd_ecu_get_pid(curr_mode, curr_pid, &d, &ln);
 
 		/* Operation in progress, try again later. */
@@ -1195,17 +1151,8 @@ obd_comm_ecu_svc(void)
 			break;
 		}
 
-		/* Operation finished, process the result. */
-
-		/*
-		 * Move to the next PID if operating in autonomous mode.
-		 * Otherwise send result to the master first.
-		 */
-		if (cm_get_mode() == CM_MODE_AUTONOMOUS) {
-			obd_ecu_st = OBD_ECU_ST_NEXTPID;
-		} else {
-			obd_ecu_st = OBD_ECU_ST_SENDPID;
-		}
+		/* Operation finished, send result to master. */
+		obd_ecu_st = OBD_ECU_ST_SENDPID;
 
 		break;
 
@@ -1253,134 +1200,37 @@ obd_comm_ecu_svc(void)
 				obd_resp_data_buf[i] = d[i];
 			}
 
-			/*
-			 * Prepare data header - sequence number is incremented
-			 * in auto-scan mode.
-			 */
-			curr_pid = obd_autoscan_get_curr_pid();
-			
-			if (obd_autoscan_run) {
-				hdr[0] = OBD_CMD_GETCURPIDS;
-				uint2hex(pkt_num, hdr + 1, 1);
+			/* Prepare data header. */
+			curr_pid = obd_pid;
+
+			if (OBD_IS_FREEZE_FRAME) {
+				hdr[0] = OBD_CMD_GETFFPID;
+				uint2hex(0, hdr + 1, 1);
+				uint2hex(obd_freeze_frame_num, hdr + 3, 1);
+				uint2hex(curr_pid, hdr + 5, 1);
+				hdr[7] = '\0';
+			} else {
+				hdr[0] = OBD_CMD_GETCURPID;
+				uint2hex(0, hdr + 1, 1);
 				uint2hex(curr_pid, hdr + 3, 1);
 				hdr[5] = '\0';
-
-				/* Increment sequence number. */
-				if (++pkt_num > 255)
-					pkt_num = 1;
-			} else {
-				if (OBD_IS_FREEZE_FRAME) {
-					hdr[0] = OBD_CMD_GETFFPID;
-					uint2hex(0, hdr + 1, 1);
-					uint2hex(obd_freeze_frame_num,
-					    hdr + 3, 1);
-					uint2hex(curr_pid, hdr + 5, 1);
-					hdr[7] = '\0';
-				} else {
-					hdr[0] = OBD_CMD_GETCURPID;
-					uint2hex(0, hdr + 1, 1);
-					uint2hex(curr_pid, hdr + 3, 1);
-					hdr[5] = '\0';
-				}
 			}
 
 			obd_send_data_response_to_master(hdr, ln);
 		} else {
-		/* Send NAK to master. */
+			/* Send NAK to master. */
 			obd_resp_data_buf[0] = mcom_err_translate(ret) & 0xff;
 
 			/*
-			 * Using obd_resp_data to send NAK to master, since
-			 * we are sure it is available. Thus, no need to
-			 * check if the operation succeeded.
+			 * Using obd_resp_data to send NAK to master,
+			 * since we are sure it is available.
 			 */
 			obd_send_data_response_to_master(MCOM_RESP_NAK, 1);
 		}
 
-		obd_ecu_st = OBD_ECU_ST_NEXTPID;
-		/* FALLTHROUGH */
-	
-	/*
-	 * If operating in auto-scan mode, process next PID.
-	 * But only if value of current PID has been successfully
-	 * obtained.
-	 * If there was a failure when obtaining the PID value,
-	 * assume that we lost connection with ECU due to power
-	 * outage. In such case wait until traffic on CAN bus
-	 * is detected, then resume the operation.
-	 */
-	case OBD_ECU_ST_NEXTPID:
-		if (obd_autoscan_run) {
-			if (ret == 0) {
-				obd_autoscan_move_to_next_pid();
-				obd_ecu_st = OBD_ECU_ST_WAIT4SAMPLETIME;
-			} else {
-				int err;
-
-				/*
-				 * Wait for CAN frames within range of 2c0-2cf.
-				 * Those CAN frames are known to occur on CAN
-				 * bus when CAN bus is active.
-				 */
-				err = can_configure(MODE_LISTEN_ONLY,
-				    SPEED_500k, 0x01, 0x2c0, 0x7f0);
-
-				/* If cannot reconfigure CAN, re-try send. */
-				if (err == 0) {
-					/*
-					 * Configuration is complete. Wait for
-					 * activity received in the new mode.
-					 */
-					obd_can_frame_received = FALSE;
-					obd_ecu_st = OBD_ECU_ST_WAIT4CANACTIVE2;
-				} else {
-					obd_ecu_st = OBD_ECU_ST_WAIT4SAMPLETIME;
-				}
-			}
-		} else {
-			obd_ecu_st = OBD_ECU_ST_IDLE;
-		}
+		obd_ecu_st = OBD_ECU_ST_IDLE;
 
 		break;
-
-	/* Wait until CAN bus becomes active (CAN frame is received). */
-	case OBD_ECU_ST_WAIT4CANACTIVE2: {
-		int err;
-
-		/*
-		 * Process stop requests even when no CAN frame arrives.
-		 */
-		if (!obd_can_frame_received && !obd_goto_idle_flag) {
-			break;
-		}
-
-		/*
-		 * Restore normal CAN configuration before resuming
-		 * acquisition or processing the stop request.
-		 */
-		err = can_configure(MODE_NORMAL,
-		    SPEED_500k, 0x01, 0x7df, 0x7c0);
-
-		/*
-		 * If cannot reconfigure CAN, make an attempt
-		 * to obtain PID value.
-		 */
-		if (err == 0) {
-			/*
-			 * Configuration is complete. Resume acquisition
-			 * after the next sample interval.
-			 */
-			esp_timer_set(&obd_timer, obd_sr);
-
-			obd_ecu_st = OBD_ECU_ST_WAIT4SAMPLETIME;
-		} else {
-			/* Re-initialize sample rate timer. */
-			esp_timer_set(&obd_timer, obd_sr);
-
-			obd_ecu_st = OBD_ECU_ST_WAIT4SAMPLETIME;
-		}
-
-	} break;
 
 	/* Send DTC to master. */
 	case OBD_ECU_ST_SENDDTC:
@@ -1442,38 +1292,6 @@ obd_comm_ecu_svc(void)
 		obd_ecu_st = OBD_ECU_ST_IDLE;
 
 		break;
-
-	/*
-	 * Wait until there is a time to acquire another sample.
-	 * If meanwhile connection to master has been lost
-	 * while operating in 'assisted mode' or if master decided
-	 * to leave autoscan mode, now is the safe point to handle
-	 * that transition.
-	 */
-	case OBD_ECU_ST_WAIT4SAMPLETIME:
-		/*
-		 * Stop auto-scan mode if either connection with master
-		 * has been lost or if master expressed desire to leave
-		 * auto-scan mode.
-		 */
-		if ((!master_connected &&
-		    cm_get_mode() == CM_MODE_ASSISTED) ||
-		    obd_goto_idle_flag) {
-			obd_autoscan_conf_mode(FALSE);
-
-			break;
-		}
-
-		if (!esp_timer_expired(obd_timer))
-			break;
-
-		/* Re-initialize sample rate timer. */
-		esp_timer_set(&obd_timer, obd_sr);
-
-		/* Ask ECU for another PID value. */
-		obd_ecu_st = OBD_ECU_ST_GETPID;
-
-		break;
 	} /* switch */
 
 	return 0;
@@ -1509,9 +1327,8 @@ obd_comm_master_svc(void)
 	return 0;
 }
 
-
 /*
- * Main service routine - called periodically from CAN task.
+ * Main service routine - called periodically from port_task().
  */
 int
 obd_svc(void)
@@ -1819,12 +1636,6 @@ obd_can_rx_cb(can_frame_t *rxm)
 	const struct obd_can_map *map = obd_can_map_verso;
 
 	/*
-	 * Set flag that CAN frame has been received.
-	 * Used when module is idle waiting for activityon CAN bus.
-	 */
-	obd_can_frame_received = TRUE;
-
-	/*
 	 * There is nothing to do if we are not operating
 	 * in KWP2000/CAN mixed mode.
 	 */
@@ -1961,57 +1772,7 @@ obd_autoscan_conf_pidg(void *data, int ln, BOOL ascii)
 		}
 	}
 
-	/* Asking for current, not "freeze frame" data. */
-	obd_freeze_frame_num = -1;
-
 	return 0;
-}
-
-/*
- * Activates or deactivates PID autoscan mode.
- * returns: 0
- */
-int
-obd_autoscan_conf_mode(BOOL mode)
-{
-	if (mode) {
-	/* Activate PID autoscan mode. */
-		/* Initialize sample rate timer. */
-		esp_timer_set(&obd_timer, obd_sr);
-
-		obd_ecu_st = OBD_ECU_ST_GETPID;
-	} else {
-	/* Deactivate PID autoscan mode. */
-		obd_ecu_st = OBD_ECU_ST_IDLE;
-	}
-
-	obd_autoscan_run = mode;
-
-	return 0;
-}
-
-/*
- * Instructs OBD module to enter idle mode.
- * returns: 0      - module entered idle mode 
- *          EAGAIN - process of switching to idle mode in-progress
- */
-int
-obd_goto_idle(void)
-{
-	/* Process already in-progress, return. */
-	if (obd_goto_idle_flag) {
-		return	EAGAIN;
-	}
-
-	/* Process finished. */
-	if (obd_ecu_st == OBD_ECU_ST_IDLE) {
-		return 0;
-	}
-
-	/* Process not started yet, so start it now. */
-	obd_goto_idle_flag = TRUE;
-
-	return EAGAIN;
 }
 
 /*
@@ -2094,10 +1855,7 @@ obd_process_query(char *data, int ln)
 			/* We will obtain just one PID value. */
 			obd_freeze_frame_num = hex2ulong(&data[2], 2);
 			/* PID number */
-			obd_pid_groups.list[0] = hex2ulong(&data[4], 2);
-
-			/* Select the first PID in 'fast' group */
-			obd_pid_groups.curr = 0;
+			obd_pid = hex2ulong(&data[4], 2);
 
 			/* Let OBD service respond. */
 			respond_now = FALSE;
@@ -2119,13 +1877,8 @@ obd_process_query(char *data, int ln)
 			/* We will obtain just one PID value. */
 			/* Asking for current, not "freeze frame" data. */
 			obd_freeze_frame_num = -1;
-			/* mode - ignored for now - determined from PID */
-			/* obd_pid_groups.list[0] = hex2ulong(&data[2], 2); */
 			/* PID number */
-			obd_pid_groups.list[0] = hex2ulong(&data[4], 2);
-
-			/* Select the first PID in 'fast' group */
-			obd_pid_groups.curr = 0;
+			obd_pid = hex2ulong(&data[4], 2);
 
 			/* Let OBD service respond. */
 			respond_now = FALSE;
@@ -2295,10 +2048,12 @@ obd_init(void)
 	uint8_t *storage;
 	int err;
 
-	/* Initialize ECU state machine */
+	/* Initialize ECU state machine. */
 	obd_ecu_st = OBD_ECU_ST_IDLE;
-	obd_goto_idle_flag = FALSE;
-	obd_send_ack_when_idle = FALSE;
+
+	/* Initialize autoscan state. */
+	obd_autoscan_state = OBD_AUTOSCAN_IDLE;
+	obd_interactive_stop_ack = FALSE;
 
 	/* Initialize state machine sending response to master. */
 	obd_comm_st = OBD_COMM_ST_IDLE;
@@ -2306,9 +2061,6 @@ obd_init(void)
 	/* Set id of module in response structure. */
 	mcom_response_init(&obd_resp_ack_nak, MCOMM_ECU_ID);
 	mcom_response_init(&obd_resp_data, MCOMM_ECU_ID);
-
-	/* auto-scan mode turned off */
-	obd_autoscan_run = FALSE;
 
 	/* Initialize packet sequence. */
 	pkt_num = 1;

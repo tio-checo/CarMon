@@ -283,7 +283,7 @@ extern void obd_autoscan_send_sample(void);
 /* Initialization routine */
 extern int obd_init(void);
 
-/* Periodic service routine, called from CAN task. */
+/* Periodic service routine, called from port_task(). */
 extern int obd_svc(void);
 
 /* Processes query from master targeted to ECU module */
@@ -291,9 +291,6 @@ extern int obd_process_query(char *, int);
 
 /* Callback routine processing received CAN frames */
 extern int obd_can_rx_cb(can_frame_t *);
-
-/* Activates or deactivates PID autoscan mode. */
-extern int obd_autoscan_conf_mode(BOOL);
 
 /* Enable the autonomous acquisition task. */
 extern void obd_autoscan_start(void);
@@ -318,9 +315,6 @@ extern int obd_autoscan_conf_pidg(void *, int, BOOL);
 
 /* Configures sample rate for PID autoscan mode. */
 extern int obd_autoscan_conf_sr(void *, BOOL);
-
-/* Instructs OBD module to enter idle mode. */
-extern int obd_goto_idle(void);
 
 /* Returns TRUE if OBD module is currently IDLE. FALSE otherwise. */
 extern BOOL obd_is_idle(void);
