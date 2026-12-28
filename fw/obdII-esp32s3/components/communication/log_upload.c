@@ -32,6 +32,7 @@
 #define	LOG_UPLOAD_STACK_SIZE	8192
 #define	LOG_UPLOAD_PRIORITY	3
 #define	LOG_UPLOAD_RETRY_MS	5000
+
 #define	LOG_UPLOAD_TIME_MIN	1704067200LL	/* 2024-01-01 UTC */
 static const char *log_upload_tag = "log_upload";
 static bool log_upload_started;
@@ -135,6 +136,7 @@ log_upload_task(void *arg)
 		    time(NULL) < LOG_UPLOAD_TIME_MIN) {
 			vTaskDelay(pdMS_TO_TICKS(1000));
 		}
+
 		err = log_upload_get_progress(&progress);
 		if (err != ESP_OK) {
 			ESP_LOGW(log_upload_tag,
@@ -142,7 +144,9 @@ log_upload_task(void *arg)
 			    esp_err_to_name(err));
 			goto pause;
 		}
+
 		inode = progress.have_inode ? progress.inode : 0;
+
 		/* Give the reader the cursor and exclusive buffer ownership. */
 		log_upload_requested_progress = progress;
 		(void)xSemaphoreGive(log_upload_read_request);

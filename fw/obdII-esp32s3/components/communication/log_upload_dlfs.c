@@ -14,7 +14,6 @@
 #include "esp_log.h"
 #include "esp_heap_caps.h"
 
-#define	LOG_UPLOAD_PREVIEW_SIZE	200
 #define	LOG_UPLOAD_READ_SECTORS	CARMON_MEDIA_READ_MAX_SECTORS
 
 static const char *log_upload_tag = "log_upload";
@@ -81,6 +80,7 @@ log_upload_read_step(size_t *remaining, bool refresh)
 		batch->error = 0;
 		batch->len = 0;
 		len = complete = records = 0;
+
 		if (cache == NULL) {
 			cache = heap_caps_malloc(LOG_UPLOAD_READ_SECTORS *
 			    sizeof (*cache),
@@ -90,6 +90,7 @@ log_upload_read_step(size_t *remaining, bool refresh)
 				goto out;
 			}
 		}
+
 		capacity = carmon_media_capacity();
 		if (capacity < DLFS_1STINODE_SECTOR + DLFS_SECS_PER_INODE) {
 			err = ENODEV;
@@ -299,13 +300,6 @@ done:
 	    ", ctime=%" PRIu64 ", offset=%" PRIu64
 	    ", bytes=%u, records=%u", progress.inode, batch->ctime,
 	    progress.offset, (unsigned int)complete, (unsigned int)records);
-#if 0
-	/* Keep the console preview short while PID collection is running. */
-	size_t preview = complete < LOG_UPLOAD_PREVIEW_SIZE ? complete :
-	    LOG_UPLOAD_PREVIEW_SIZE;
-	ESP_LOGI(log_upload_tag, "CSV preview (first %u bytes):\n%.*s",
-	    (unsigned int)preview, (int)preview, batch->data);
-#endif /* 0 */
 out:
 	if (err != 0) {
 		ESP_LOGW(log_upload_tag, "DLFS batch failed: inode=%" PRIu32

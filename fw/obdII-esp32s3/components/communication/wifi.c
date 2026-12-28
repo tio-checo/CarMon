@@ -352,18 +352,6 @@ wifi_init_backup(const char *ssid, const char *password,
 
 	driver_started = true;
 
-#ifdef ESP_PLATFORM
-	/*
-	 * Disable Wi-Fi modem sleep to measure its effect
-	 * on OBD autoscan timing.
-	 */
-	err = esp_wifi_set_ps(WIFI_PS_NONE);
-	if (err != ESP_OK)
-		goto fail;
-
-	ESP_LOGI(wifi_tag, "Wi-Fi power saving disabled");
-#endif
-
 	/* Start the task responsible for maintaining the connection. */
 	if (xTaskCreatePinnedToCore(wifi_task, "wifi", 6144, NULL, 5,
 	    NULL, 0) != pdPASS) {
