@@ -880,35 +880,49 @@ cm_assisted_svc(void)
 /*
  * Configures module.
  * Returns:
- *        0 - configuration process successfully finished
- *   EAGAIN - configuration process successfully commenced
- *   EINVAL - input data invalid
+ *   0       Configuration process successfully finished.
+ *   EAGAIN  Configuration process successfully commenced.
+ *   EINVAL  Invalid input data or CAN configuration.
+ *   EBUSY   OBD communication is still in progress.
+ *   EIO     CAN configuration failed.
  */
 static int
 cm_conf(char *data, int ln)
 {
-	int mode;
+	int mode, err;
 
 	if (ln != 2) {
-		return EINVAL;
+		return (EINVAL);
 	}
 
 	/* Operating mode. */
 	mode = hex2ulong(data, 2);
 
 	if ((mode < CM_MODE_CONFIGURE) || (mode > CM_MODE_ASSISTED)) {
-		return EINVAL;
+		return (EINVAL);
 	}
 
 	/* No change. */
 	if (cm_mode == mode) {
-		return 0;
+		return (0);
+	}
+
+	/*
+	 * Restore CAN configuration before returning to autonomous
+	 * mode. Leave the current operating mode unchanged if
+	 * configuration fails.
+	 */
+	if (mode == CM_MODE_AUTONOMOUS) {
+		err = obd_autoscan_prepare();
+		if (err != 0) {
+			return (err);
+		}
 	}
 
 	/* Initiate transition, send result of the operation to the master. */
 	cm_request_mode_change(mode, TRUE);
 
-	return EAGAIN;
+	return (EAGAIN);
 }
 
 /*

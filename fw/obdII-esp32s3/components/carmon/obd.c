@@ -1858,6 +1858,28 @@ obd_ecu_online(void)
 }
 
 /*
+ * Restore CAN configuration before returning to autonomous mode.
+ * A preceding CAN or OBD command may have changed the communication
+ * mode, bit rate or acceptance filter.
+ *
+ * Returns:
+ *   0       CAN successfully configured.
+ *   EBUSY   OBD communication is still in progress.
+ *   EINVAL  Invalid CAN configuration.
+ *   EIO     CAN configuration failed.
+ */
+int
+obd_autoscan_prepare(void)
+{
+	if (!obd_is_idle() ||
+	    obd_autoscan_state != OBD_AUTOSCAN_IDLE) {
+		return (EBUSY);
+	}
+
+	return (obd_set_comm_mode(OBD_COMM_MODE_CAN_SID_500));
+}
+
+/*
  * Start autonomous PID acquisition.
  * Wake the task to start its periodic timer.
  */

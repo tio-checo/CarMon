@@ -292,6 +292,17 @@ extern int obd_process_query(char *, int);
 /* Callback routine processing received CAN frames */
 extern int obd_can_rx_cb(can_frame_t *);
 
+/*
+ * Restore CAN configuration before returning to autonomous mode.
+ *
+ * Returns:
+ *   0       CAN successfully configured.
+ *   EBUSY   OBD communication is still in progress.
+ *   EINVAL  Invalid CAN configuration.
+ *   EIO     CAN configuration failed.
+ */
+extern int obd_autoscan_prepare(void);
+
 /* Enable the autonomous acquisition task. */
 extern void obd_autoscan_start(void);
 
