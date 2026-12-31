@@ -65,6 +65,8 @@
 #include "carmon_media.h"
 
 #include "esp_heap_caps.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -86,6 +88,9 @@
 
 /* No sector is currently cached. */
 #define	DLFS_INVALID_SECTOR	(~0ULL)
+
+/* Yield CPU every 100 ms to satisfy Watchdog */
+#define	DLFS_FORMAT_YIELD_US	100000	/* 100 ms */
 
 /* types */
 
@@ -528,12 +533,15 @@ dlfs_init(void)
 int
 dlfs_format(void)
 {
+	int64_t yield_timer;
 	int i;
 
 	/* Media not available, do not proceed. */
 	if (!dlfs_media_ready) {
 		return ENODEV;
 	}
+
+	esp_timer_set(&yield_timer, DLFS_FORMAT_YIELD_US);
 
 	for (i = 0; i < DLFS_GET_MAX_INODES; i++) {
 		unsigned long long inode_sec = DLFS_INODE2SEC(i);
@@ -547,6 +555,15 @@ dlfs_format(void)
 		if (dlfs_write_sector(inode_sec + 1, (void *)dlfs_empty_sec,
 		    FALSE) != 0) {
 			return EIO;
+		}
+
+		/*
+		 * Allow lower-priority tasks, including the idle task,
+		 * to run during lengthy media formatting.
+		 */
+		if (esp_timer_expired(yield_timer)) {
+			vTaskDelay(1);
+			esp_timer_set(&yield_timer, DLFS_FORMAT_YIELD_US);
 		}
 	}
 

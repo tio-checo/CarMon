@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lwip/sockets.h"
@@ -23,6 +24,7 @@
 /* constants */
 #define TCP_BUFFER_SIZE		1024
 #define TCP_POLL_MS		10
+#define TCP_BUSY_LIMIT_US	100000LL	/* 100 ms */
 
 /* local variables */
 static const char *tcp_tag = "carmon_tcp";
@@ -183,6 +185,7 @@ tcp_serve(int listener, uint32_t generation)
 	size_t used = 0;
 	size_t sent = 0;
 	int client = -1;
+	int64_t busy_since = esp_timer_get_time();
 
 	while (wifi_is_connected() && wifi_get_generation() == generation) {
 		struct timeval timeout;
@@ -190,6 +193,16 @@ tcp_serve(int listener, uint32_t generation)
 		int max_fd = listener;
 		int result;
 		unsigned int space = tcp_fifo_space(&tcp_rx);
+
+		/*
+		 * A writable socket can keep select() returning
+		 * immediately. Let lower-priority tasks run on CPU0.
+		 */
+		if (esp_timer_get_time() - busy_since >= TCP_BUSY_LIMIT_US) {
+			vTaskDelay(1);
+			busy_since = esp_timer_get_time();
+			continue;
+		}
 
 		if (client >= 0 && used == 0) {
 			while (used < sizeof (buffer) &&
@@ -210,7 +223,10 @@ tcp_serve(int listener, uint32_t generation)
 		}
 		timeout.tv_sec = 0;
 		timeout.tv_usec = TCP_POLL_MS * 1000;
-		result = select(max_fd + 1, &read_fds, &write_fds, NULL, &timeout);
+
+		result = select(max_fd + 1, &read_fds, &write_fds, NULL,
+		    &timeout);
+
 		if (result < 0) {
 			if (errno == EINTR)
 				continue;
@@ -218,11 +234,19 @@ tcp_serve(int listener, uint32_t generation)
 			break;
 		}
 
-		/* A quick reconnect must not preserve the old client's session. */
-		if (!wifi_is_connected() || wifi_get_generation() != generation)
+		/*
+		 * A quick reconnect must not preserve
+		 * the old client's session.
+		 */
+		if (!wifi_is_connected() ||
+		    wifi_get_generation() != generation) {
 			break;
-		if (result == 0)
+		}
+
+		if (result == 0) {
+			busy_since = esp_timer_get_time();
 			continue;
+		}
 
 		if (FD_ISSET(listener, &read_fds)) {
 			int fd = accept(listener, NULL, NULL);

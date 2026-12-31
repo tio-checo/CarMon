@@ -31,6 +31,7 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/time.h>
 #include <time.h>
 
@@ -730,33 +731,60 @@ mon_sd_menu(unsigned char ch)
 		break;
 
 	/* Display inode table */
-	case '3':
-		mon_print_str("Inode table\r\n<");
+	case '3': {
+		char buf[256];
+		size_t used = 0;
+
+		if (mon_print_str("Inode table\r\n<") != 0) {
+			return (next_st);
+		}
 
 		for (i = 0; carmon_media_present() &&
 		    i < DLFS_GET_MAX_INODES; i++) {
+			const char *entry;
+			size_t len;
+
 			if (dlfs_inode_in_use(i)) {
-				mon_print_str("I");
+				entry = "I";
 			} else if (dlfs_inode_used_by_db(i)) {
-				mon_print_str("D");
+				entry = "D";
 			} else if (dlfs_inode_is_free(i)) {
-				mon_print_str("*");
+				entry = "*";
+			} else if (!carmon_media_present()) {
+				break;
 			} else {
-				/* Print number of problematic inode */
-				snprintf(str, sizeof (str), "?%d", i);
-				mon_print_str(str);
+				(void)snprintf(str, sizeof (str), "?%d", i);
+				entry = str;
 			}
+
+			/* Keep each entry intact and reserve room for NUL. */
+			len = strlen(entry);
+			if (used + len >= sizeof (buf)) {
+				buf[used] = '\0';
+				if (mon_print_str(buf) != 0) {
+					return (next_st);
+				}
+				used = 0;
+			}
+
+			(void)memcpy(buf + used, entry, len);
+			used += len;
 		}
 
-		/* Read error */
+		/* Flush the last entries, also after a read error. */
+		buf[used] = '\0';
+		if (used != 0 && mon_print_str(buf) != 0) {
+			return (next_st);
+		}
+
 		if (!carmon_media_present()) {
 			mon_print_str("\r\nSD card read error, aborting.");
 			break;
 		}
 
 		mon_print_str(" >\r\n");
-
 		break;
+	}
 
 	/* Display IO statistics */
 	case '4':
