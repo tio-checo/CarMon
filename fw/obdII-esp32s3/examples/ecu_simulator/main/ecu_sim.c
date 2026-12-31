@@ -6,6 +6,7 @@
  *********************************************************************/
 
 #include <errno.h>
+#include <stdbool.h>
 #include <stdlib.h>
 
 #include "driver/gpio.h"
@@ -36,6 +37,9 @@
 
 /* Time between heartbeat LED transitions, in microseconds. */
 #define	ECU_SIM_HEARTBEAT_PERIOD	500000
+
+/* Simulated engine running time, in microseconds. */
+#define	ECU_SIM_RUN_US		18000000LL
 
 /* Receive functional OBD requests sent to all ECUs. */
 static const can_isotp_addr_t ecu_sim_request_addr = {
@@ -72,13 +76,37 @@ ecu_sim_heartbeat_cb(void *arg)
 static void
 ecu_sim_process_request(const uint8_t *request, int ln)
 {
+	static int64_t stop_at;
+	static bool stopped;
+
 	uint8_t response[ECU_SIM_RESPONSE_MAX];
 	int response_ln, err;
 
 	response_ln = ecu_sim_pid_response(request, ln, response,
 	    sizeof (response));
-	if (response_ln == 0)
+
+	if (response_ln == 0) {
 		return;
+	}
+
+	/* Start the test with the first RPM request. */
+	if (response[1] == OBD_PID_RPM) {
+		if (stop_at == 0) {
+			stop_at = esp_timer_get_time() + ECU_SIM_RUN_US;
+		} else if (!stopped && esp_timer_get_time() >= stop_at) {
+			stopped = true;
+			ESP_LOGI("ecu_sim", "Engine stopped");
+		}
+
+		/* Keep replying so the logger can detect the transition. */
+		if (stopped) {
+			response[2] = 0;
+			response[3] = 0;
+		}
+	} else if (response[1] == OBD_PID_SPEED && stopped) {
+		response[2] = 0;
+	}
+
 #if 0
 	ESP_LOGI("ecu_sim", "RX %03x: mode=%02x, PID=%02x",
 	    (unsigned int)ECU_SIM_FUNCTIONAL_SID,
