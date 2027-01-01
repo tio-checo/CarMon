@@ -56,8 +56,8 @@ port_task(void *arg)
 			/* Handle data received from GPS */
 			gps_main_svc();
 
-			/* Refresh the LCD terminal only while ECU is online. */
-			if (obd_ecu_online()) {
+			/* Refresh the LCD while CAN is active. */
+			if (obd_can_active()) {
 				(void)lcdterm_svc();
 			}
 

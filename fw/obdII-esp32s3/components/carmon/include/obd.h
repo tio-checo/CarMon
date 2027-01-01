@@ -271,6 +271,9 @@ typedef struct {
 /* Return TRUE if ECU responds to PID requests. */
 extern BOOL obd_ecu_online(void);
 
+/* Return TRUE if CAN traffic has recently been detected. */
+extern BOOL obd_can_active(void);
+
 /* Receive one queued sample from port_task() without waiting. */
 extern BOOL obd_autoscan_get_sample(obd_autoscan_sample_t *);
 

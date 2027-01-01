@@ -84,6 +84,9 @@
 #define	OBD_AUTOSCAN_WAKE_SID		0x2c0
 #define	OBD_AUTOSCAN_WAKE_MASK		0x7f0
 
+/* Consider CAN inactive after three seconds without traffic. */
+#define	OBD_CAN_IDLE_TIMEOUT	(3 * US_PER_SECOND)
+
 /* local types */
 
 /* autoscan states */
@@ -180,6 +183,9 @@ static int (*obd_recv)(unsigned char **data, int *ln);
 
 /* ECU responds to PID requests. */
 static _Atomic(BOOL) ecu_online = FALSE;
+
+/* CAN bus activity independent of ECU availability. */
+static _Atomic(BOOL) can_active = FALSE;
 
 /*
  * Definition of PID groups utilized in autoscan mode.
@@ -486,6 +492,7 @@ obd_autoscan_task(void *arg)
 	int64_t tx_done;
 	int64_t end;
 	int64_t wake;
+	int64_t can_idle_timer = 0;
 	uint32_t timer_seq = 0;
 	uint32_t pending;
 
@@ -622,6 +629,7 @@ obd_autoscan_task(void *arg)
 
 			/* Hand back CAN after the reconfiguration attempt. */
 			ecu_online = FALSE;
+			can_active = FALSE;
 			obd_autoscan_state = OBD_AUTOSCAN_IDLE;
 
 			continue;
@@ -749,6 +757,14 @@ obd_autoscan_task(void *arg)
 		}
 
 		/*
+		 * The LCD terminal is powered while CAN traffic
+		 * is present, even if ECU is not responding yet.
+		 */
+		if (can_active && esp_timer_expired(can_idle_timer)) {
+			can_active = FALSE;
+		}
+
+		/*
 		 * State machine handling lost CAN communication with ECU.
 		 * Communication with ECU is lost when the ignition
 		 * is switched off. In such case, we are still powered on
@@ -768,11 +784,19 @@ obd_autoscan_task(void *arg)
 			if (err == EAGAIN) {
 				continue;
 			}
+
 			if (err == 0 &&
 			    (frame.msgEID.IDE || frame.msgEID.RTR ||
 			    (frame.msgSID.SID & OBD_AUTOSCAN_WAKE_MASK) !=
 			    OBD_AUTOSCAN_WAKE_SID)) {
 				continue;
+			}
+
+			/* Wake frame indicates CAN activity. */
+			if (err == 0) {
+				esp_timer_set(&can_idle_timer,
+				    OBD_CAN_IDLE_TIMEOUT);
+				can_active = TRUE;
 			}
 
 			/* CAN bus active, restore communication with ECU */
@@ -810,6 +834,11 @@ obd_autoscan_task(void *arg)
 			sample.time_valid = FALSE;
 
 			if (err == 0) {
+				/* ECU response indicates CAN activity. */
+				esp_timer_set(&can_idle_timer,
+				    OBD_CAN_IDLE_TIMEOUT);
+				can_active = TRUE;
+
 				/* Timestamp the complete ECU response. */
 				sample.time_valid = pcore_time_valid() &&
 				    get_curr_hrtime(&sample.received_at) == 0;
@@ -1855,6 +1884,16 @@ BOOL
 obd_ecu_online(void)
 {
 	return (ecu_online);
+}
+
+/*
+ * Return TRUE if CAN traffic has recently been detected.
+ * ECU does not have to respond to OBD requests.
+ */
+BOOL
+obd_can_active(void)
+{
+	return (can_active);
 }
 
 /*
