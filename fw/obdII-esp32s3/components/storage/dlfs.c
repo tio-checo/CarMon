@@ -39,8 +39,10 @@
  *   - dlfs_* functions which are exchanging data with backend media
  *     work in blocking mode. Thus, they should not be called from
  *     interrupt context.
- *   - In order to coexist with concept of fdisk partitions,
- *     1st MB of the device is unused and not being touched.
+ *   - The first 1 MB of the device is reserved and cleared
+ *     during formatting to remove old partition tables and
+ *     filesystem signatures. This prevents operating systems
+ *     from mounting a previously formatted FAT volume.
  *   - Each block on device which is in-use by DLFS entity
  *     starts with 'magic word'. 'Magic word' identifies particular
  *     DLFS entity.
@@ -203,7 +205,8 @@ dlfs_calc_crc(unsigned char *buff)
  *          EIO    - write operation failed
  */
 static int
-dlfs_write_sector(unsigned long long secaddr, void *buff, BOOL calc_crc)
+dlfs_write_sector_impl(unsigned long long secaddr, void *buff,
+    BOOL calc_crc, BOOL allow_zero)
 {
 	struct timeval ct, dt;
 
@@ -227,8 +230,8 @@ dlfs_write_sector(unsigned long long secaddr, void *buff, BOOL calc_crc)
 	/* Capture current time for purposes of measuring statistics. */
 	get_curr_hrtime(&ct);
 
-	/* Do not allow writing to MBR. */
-	if (!carmon_media_write_sector(secaddr, buff, FALSE)) {
+	/* Writing to the MBR is allowed only during formatting. */
+	if (!carmon_media_write_sector(secaddr, buff, allow_zero)) {
 		/* Operation failed, mark backend storage as not available. */
 		dlfs_media_mounted = FALSE;
 		dlfs_media_ready = FALSE;
@@ -256,6 +259,15 @@ dlfs_write_sector(unsigned long long secaddr, void *buff, BOOL calc_crc)
 	}
 
 	return 0;
+}
+
+/*
+ * Write a DLFS sector with MBR protection enabled.
+ */
+static int
+dlfs_write_sector(unsigned long long secaddr, void *buff, BOOL calc_crc)
+{
+	return (dlfs_write_sector_impl(secaddr, buff, calc_crc, FALSE));
 }
 
 /*
@@ -526,22 +538,52 @@ dlfs_init(void)
  * Called from task context with logging and flushing stopped.
  * Restart the application before using DLFS again.
  *
+ * The card is dedicated to DLFS. Clear the reserved area to
+ * remove old partition tables and filesystem signatures.
+ *
  * Returns: 0      - success
  *          ENODEV - storage not available
+ *          EINVAL - media too small
  *          EIO    - sector write failed
  */
 int
 dlfs_format(void)
 {
+	static const unsigned char zero_sec[DLFS_SECTOR_SIZE] = { 0 };
 	int64_t yield_timer;
-	int i;
+	unsigned long long i;
+	int err;
 
 	/* Media not available, do not proceed. */
 	if (!dlfs_media_ready) {
-		return ENODEV;
+		return (ENODEV);
+	}
+
+	/* Require space for at least one complete inode slot. */
+	if (carmon_media_capacity() <
+	    DLFS_1STINODE_SECTOR + DLFS_SECS_PER_INODE) {
+		return (EINVAL);
 	}
 
 	esp_timer_set(&yield_timer, DLFS_FORMAT_YIELD_US);
+
+	/*
+	 * Clear the first 1 MB, including the MBR and any old
+	 * filesystem boot sectors within the reserved area.
+	 * Do not calculate CRC for these sectors.
+	 */
+	for (i = 0; i < DLFS_FDISK_SECTORS; i++) {
+		err = dlfs_write_sector_impl(i, (void *)zero_sec, FALSE,
+		    i == 0);
+		if (err != 0) {
+			return (err);
+		}
+
+		if (esp_timer_expired(yield_timer)) {
+			vTaskDelay(1);
+			esp_timer_set(&yield_timer, DLFS_FORMAT_YIELD_US);
+		}
+	}
 
 	for (i = 0; i < DLFS_GET_MAX_INODES; i++) {
 		unsigned long long inode_sec = DLFS_INODE2SEC(i);
@@ -549,12 +591,12 @@ dlfs_format(void)
 		/* Erase inode slot and following data sector. */
 		if (dlfs_write_sector(inode_sec, (void *)dlfs_empty_sec,
 		    FALSE) != 0) {
-			return EIO;
+			return (EIO);
 		}
 
 		if (dlfs_write_sector(inode_sec + 1, (void *)dlfs_empty_sec,
 		    FALSE) != 0) {
-			return EIO;
+			return (EIO);
 		}
 
 		/*
@@ -567,7 +609,7 @@ dlfs_format(void)
 		}
 	}
 
-	return 0;
+	return (0);
 }
 
 /*

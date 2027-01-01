@@ -167,11 +167,21 @@ log_upload_read_step(size_t *remaining, bool refresh)
 			next_sec += DLFS_SECS_PER_INODE;
 			return (true);
 		}
+
 		if (memcmp(buf.inode.magic, DLFS_MAGIC_INODE,
 		    DLFS_MAGIC_SIZE) != 0) {
+			ESP_LOGW(log_upload_tag,
+			    "Invalid I-block: sector=%" PRIu64
+			    ", magic=%02x %02x %02x %02x", sec,
+			    (unsigned char)buf.buf[0],
+			    (unsigned char)buf.buf[1],
+			    (unsigned char)buf.buf[2],
+			    (unsigned char)buf.buf[3]);
+
 			err = EILSEQ;
 			goto out;
 		}
+
 		next_inode = (next_sec - DLFS_1STINODE_SECTOR) /
 		    DLFS_SECS_PER_INODE;
 		if (next_inode > UINT32_MAX) {
@@ -246,10 +256,20 @@ log_upload_read_step(size_t *remaining, bool refresh)
 		}
 		goto done;
 	}
+
 	if (memcmp(buf.db.magic, DLFS_MAGIC_DB, DLFS_MAGIC_SIZE) != 0) {
+		ESP_LOGW(log_upload_tag,
+		    "Invalid D-block: sector=%" PRIu64
+		    ", magic=%02x %02x %02x %02x", sec,
+		    (unsigned char)buf.buf[0],
+		    (unsigned char)buf.buf[1],
+		    (unsigned char)buf.buf[2],
+		    (unsigned char)buf.buf[3]);
+
 		err = EILSEQ;
 		goto out;
 	}
+
 	for (used = 0; used < DLFS_MAX_DATA_LN; used++) {
 		if ((unsigned char)buf.db.data[used] == 0xff) {
 			break;
