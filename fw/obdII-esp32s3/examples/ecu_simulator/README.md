@@ -36,8 +36,9 @@ idf.py -p /dev/cu.usbmodemXXXX flash monitor
 ```
 
 Replace `/dev/cu.usbmodemXXXX` with the port of the **simulator board**.
-Each application has its own `build` and `sdkconfig`. Console output uses
-internal USB Serial/JTAG.
+Each application has its own `build` and `sdkconfig`. The console uses
+internal USB Serial/JTAG. **Press Enter in the simulator monitor** to
+enable OBD responses after each reset.
 
 Before building, run `idf.py menuconfig` in this application's directory and
 set the station SSID and password under **ECU simulator**. Credentials are
@@ -146,7 +147,8 @@ receives an RPM reading of 200 or less after a reading above 200. Simply
 disconnecting CAN leaves the logger waiting for a response.
 
 1. Run the logger in autonomous mode with its EEPROM connected and both
-   PIDs `0C` and `0D` enabled. Restart the **simulator** to start a fresh run.
+   PIDs `0C` and `0D` enabled. Restart the **simulator** and press Enter in
+   its USB monitor to start a fresh run.
 2. Keep the logger out of diagnostics until the simulator prints
    `Engine stopped`. Allow another two seconds for the logger to process
    the response and write the EEPROM.
@@ -214,7 +216,16 @@ bitmaps, freeze frames and DTC services are not implemented.
 
 ## Startup and limitations
 
-Startup prints `Ready: CAN 500 kbit/s, RPM=1500`. Per-request `RX` and
+After each reset, the simulator prints `ECU off: press Enter on USB to enable OBD`.
+It sends only standard CAN ID `2C0` with eight zero bytes, immediately and
+then once per second, even while the logger sends requests. It discards
+incoming frames without sending OBD responses or ISO-TP Flow Control.
+This state lasts indefinitely without USB input. Heartbeat, Wi-Fi, NTP
+and GPS run independently.
+
+Enter (CR or LF) enables OBD until the next reset. The simulator prints
+`Ready: CAN 500 kbit/s, RPM=1500` and waits for a new request. The first
+RPM request starts the 18-second drive. Per-request `RX` and
 `TX` logs are disabled in `ecu_sim_process_request()`.
 Errors are printed on the USB console. Active-low heartbeat LED D1 (GPIO9)
 blinks for 500 ms on / 500 ms off using an independent ESP timer.
@@ -224,8 +235,8 @@ request after an ISO-TP error. The shared TWAI driver starts recovery
 when transmission encounters bus-off and reinitializes the controller
 if a pending transmission times out.
 
-After each one-second receive timeout, the simulator sends standard CAN ID
-`2C0` with eight zero bytes. This lets a logger in listen-only mode detect
+Once enabled, the simulator sends `2C0` after each one-second receive
+timeout. This lets a logger in listen-only mode detect
 CAN activity and retry its pending PID. The timeout does not restart the
 simulated drive.
 

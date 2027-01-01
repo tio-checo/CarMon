@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <stdbool.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 #include "driver/gpio.h"
 #include "esp_log.h"
@@ -19,6 +20,7 @@
 #include "can_hal.h"
 #include "can_isotp.h"
 #include "can_twai.h"
+#include "helpers.h"
 #include "obd.h"
 #include "ecu_sim_pid.h"
 #include "ecu_sim_time.h"
@@ -128,6 +130,66 @@ ecu_sim_process_request(const uint8_t *request, int ln)
 #endif
 }
 
+/* Wake a passive logger even when the simulated ECU is off. */
+static void
+ecu_sim_send_wake(void)
+{
+	static const can_frame_t wake_frame = {
+		.msgSID = {
+			.SID = ECU_SIM_WAKE_SID,
+		},
+		.msgEID = {
+			.DLC = 8,
+		},
+	};
+	int err;
+
+	err = can_twai_send(&wake_frame, ECU_SIM_TX_TIMEOUT);
+	if (err != 0) {
+		ESP_LOGW("ecu_sim", "Wake frame TX failed: %d", err);
+	} else {
+		ESP_LOGI("ecu_sim", "TX %03x: CAN activity",
+		    (unsigned int)ECU_SIM_WAKE_SID);
+	}
+}
+
+/*
+ * Simulate CAN activity without an ECU until Enter is pressed.
+ * Incoming requests must not restart the one-second wake timer.
+ */
+static void
+ecu_sim_wait_for_enter(void)
+{
+	can_frame_t frame;
+	int64_t wake_at;
+	bool start;
+	char c;
+
+	ESP_LOGI("ecu_sim", "ECU off: press Enter on USB to enable OBD");
+	esp_timer_set(&wake_at, 0);
+	for (;;) {
+		if (esp_timer_expired(wake_at)) {
+			esp_timer_set(&wake_at, US_PER_SECOND);
+			ecu_sim_send_wake();
+		}
+
+		/* The default USB Serial/JTAG console reads without waiting. */
+		start = read(STDIN_FILENO, &c, 1) == 1 &&
+		    (c == '\r' || c == '\n');
+
+		/*
+		 * Bypass ISO-TP so even a First Frame gets no Flow Control.
+		 * Drain the queue once more on Enter to discard old requests.
+		 */
+		while (can_twai_receive(&frame, 0) == 0)
+			;
+		if (start)
+			return;
+
+		vTaskDelay(1);
+	}
+}
+
 /*
  * This task is the only owner of the CAN backend.
  * Keep initialization on CPU1 so that its CAN interrupt is allocated
@@ -140,16 +202,6 @@ ecu_sim_task(void *arg)
 	const esp_timer_create_args_t heartbeat_config = {
 		.callback = ecu_sim_heartbeat_cb,
 		.name = "ecu_heartbeat",
-	};
-
-	/* Raw CAN activity frame used to wake the passive logger. */
-	const can_frame_t wake_frame = {
-		.msgSID = {
-			.SID = ECU_SIM_WAKE_SID,
-		},
-		.msgEID = {
-			.DLC = 8,
-		},
 	};
 
 	/* Functional requests fit into one Classical CAN Single Frame. */
@@ -173,6 +225,7 @@ ecu_sim_task(void *arg)
 	ESP_ERROR_CHECK(esp_timer_start_periodic(heartbeat_timer,
 	    ECU_SIM_HEARTBEAT_PERIOD));
 
+	ecu_sim_wait_for_enter();
 	ESP_LOGI("ecu_sim", "Ready: CAN 500 kbit/s, RPM=%u",
 	    (unsigned int)ECU_SIM_RPM);
 
@@ -186,14 +239,7 @@ ecu_sim_task(void *arg)
 		 * in listen-only mode for ECU. So send out wake-up CAN frame.
 		 */
 		if (err == ETIMEDOUT) {
-			err = can_twai_send(&wake_frame, ECU_SIM_TX_TIMEOUT);
-			if (err != 0) {
-				ESP_LOGW("ecu_sim", "Wake frame TX failed: %d",
-				    err);
-			} else {
-				ESP_LOGI("ecu_sim", "TX %03x: CAN activity",
-				    (unsigned int)ECU_SIM_WAKE_SID);
-			}
+			ecu_sim_send_wake();
 			continue;
 		}
 
