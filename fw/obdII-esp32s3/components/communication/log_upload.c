@@ -8,7 +8,6 @@
 
 #ifdef CONFIG_CARMON_UPLOAD_ENABLE
 
-#include <ctype.h>
 #include <inttypes.h>
 #include <math.h>
 #include <stdbool.h>
@@ -27,6 +26,7 @@
 
 #include "cJSON.h"
 
+#include "dlfs.h"
 #include "wifi.h"
 
 #define	LOG_UPLOAD_STACK_SIZE	8192
@@ -36,6 +36,10 @@
 #define	LOG_UPLOAD_TIME_MIN	1704067200LL	/* 2024-01-01 UTC */
 static const char *log_upload_tag = "log_upload";
 static bool log_upload_started;
+
+/* Upload device ID obtained from the SD card at startup. */
+static char log_upload_device_id[DLFS_DEVICE_ID_SIZE];
+
 /* The read-request semaphore protects handoff of the server cursor. */
 static log_upload_progress_t log_upload_requested_progress;
 static SemaphoreHandle_t log_upload_read_request;
@@ -60,7 +64,7 @@ log_upload_send(esp_http_client_handle_t client,
 	} headers[] = {
 		{ "Authorization", "Bearer " CONFIG_CARMON_UPLOAD_TOKEN },
 		{ "Content-Type", "text/csv" },
-		{ "X-Device-ID", CONFIG_CARMON_UPLOAD_DEVICE_ID },
+		{ "X-Device-ID", log_upload_device_id },
 		{ "X-DLFS-Inode", inode },
 		{ "X-DLFS-CTime", ctime },
 		{ "X-Batch-ID", number },
@@ -223,8 +227,9 @@ log_upload_parse_progress(const char *data, size_t len,
 	inode = cJSON_GetObjectItemCaseSensitive(root, "inode");
 	offset = cJSON_GetObjectItemCaseSensitive(root, "offset");
 	batch = cJSON_GetObjectItemCaseSensitive(root, "next_batch");
+
 	if (!cJSON_IsString(device) ||
-	    strcmp(device->valuestring, CONFIG_CARMON_UPLOAD_DEVICE_ID) != 0) {
+	    strcmp(device->valuestring, log_upload_device_id) != 0) {
 		goto out;
 	}
 
@@ -279,23 +284,39 @@ esp_err_t
 log_upload_init(void)
 {
 #ifdef CONFIG_CARMON_UPLOAD_ENABLE
-	const char *device = CONFIG_CARMON_UPLOAD_DEVICE_ID;
-	size_t len = strlen(device);
+	const char *device;
 
 	if (log_upload_started) {
 		return (ESP_ERR_INVALID_STATE);
 	}
+
+	/*
+	 * Obtain the upload device ID from the DLFS superblock.
+	 * Leave upload disabled if the card has no valid device ID.
+	 */
+	device = dlfs_get_device_id();
+	if (device == NULL) {
+		ESP_LOGW(log_upload_tag,
+		    "SD card device ID unavailable, upload disabled");
+		return (ESP_OK);
+	}
+
 	if (strncmp(CONFIG_CARMON_UPLOAD_URL, "https://", 8) != 0 ||
 	    CONFIG_CARMON_UPLOAD_URL[8] == '\0' ||
 	    strncmp(CONFIG_CARMON_UPLOAD_PROGRESS_URL, "https://", 8) != 0 ||
 	    CONFIG_CARMON_UPLOAD_PROGRESS_URL[8] == '\0' ||
 	    CONFIG_CARMON_UPLOAD_TOKEN[0] == '\0' ||
-	    strpbrk(CONFIG_CARMON_UPLOAD_TOKEN, "\r\n") != NULL ||
-	    len == 0 || len > 64 || !isalnum((unsigned char)device[0]) ||
-	    strspn(device, "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-	    "abcdefghijklmnopqrstuvwxyz0123456789_-") != len) {
+	    strpbrk(CONFIG_CARMON_UPLOAD_TOKEN, "\r\n") != NULL) {
 		return (ESP_ERR_INVALID_ARG);
 	}
+
+	/*
+	 * DLFS has already validated the device ID.
+	 * Keep a private copy for the lifetime of the HTTPS task.
+	 */
+	memcpy(log_upload_device_id, device, strlen(device) + 1);
+
+	ESP_LOGI(log_upload_tag, "Device ID: %s", log_upload_device_id);
 
 	/* Do not consume internal RAM if PSRAM is absent or exhausted. */
 	log_upload_batch_buffer = heap_caps_calloc(1,
@@ -364,9 +385,12 @@ log_upload_get_progress(log_upload_progress_t *progress)
 	    url[8] == '\0') {
 		return (ESP_ERR_INVALID_ARG);
 	}
-	if (!wifi_is_connected()) {
+
+	if (log_upload_device_id[0] == '\0' ||
+	    !wifi_is_connected()) {
 		return (ESP_ERR_INVALID_STATE);
 	}
+
 	client = esp_http_client_init(&config);
 	if (client == NULL) {
 		return (ESP_ERR_NO_MEM);
@@ -376,8 +400,9 @@ log_upload_get_progress(log_upload_progress_t *progress)
 	if (err != ESP_OK) {
 		goto out;
 	}
+
 	err = esp_http_client_set_header(client, "X-Device-ID",
-	    CONFIG_CARMON_UPLOAD_DEVICE_ID);
+	    log_upload_device_id);
 	if (err != ESP_OK) {
 		goto out;
 	}

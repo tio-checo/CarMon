@@ -131,6 +131,9 @@ static BOOL dlfs_media_ready;
 /* TRUE if log device mounted */
 static BOOL dlfs_media_mounted;
 
+/* Device ID obtained from the superblock during mount. */
+static char dlfs_device_id[DLFS_DEVICE_ID_SIZE];
+
 /* array of file descriptors */
 static dlfs_file_t	dlfs_files[1];
 
@@ -171,14 +174,143 @@ dlfs_populate_magic(char target[DLFS_MAGIC_SIZE], const char *magic)
 }
 
 /*
- * Validates CRC checksum.
+ * Validate the CRC-CCITT stored in the last two bytes
+ * of a DLFS sector, least significant byte first.
  *
  * Returns: TRUE if CRC is valid, FALSE otherwise.
  */
 static BOOL
 dlfs_crc_valid(void *d)
 {
-	return TRUE;
+	unsigned char *buff = d;
+	unsigned short crc;
+
+	crc = crc_calc_array(buff, DLFS_SECTOR_SIZE - DLFS_CRC_SIZE,
+	    0xffff);
+
+	return (buff[DLFS_SECTOR_SIZE - 2] == (crc & 0xff) &&
+	    buff[DLFS_SECTOR_SIZE - 1] == (crc >> 8));
+}
+
+/*
+ * Validate the device ID used as an upload directory name.
+ * Allow 1 to 64 alphanumeric characters, hyphens and
+ * underscores. The first character must be alphanumeric.
+ *
+ * The superblock may contain an unterminated string.
+ */
+static BOOL
+dlfs_device_id_valid(const char *id)
+{
+	size_t len;
+
+	if (id == NULL) {
+		return (FALSE);
+	}
+
+	len = strnlen(id, DLFS_DEVICE_ID_SIZE);
+
+	if (len == 0 || len == DLFS_DEVICE_ID_SIZE) {
+		return (FALSE);
+	}
+
+	if (id[0] == '-' || id[0] == '_') {
+		return (FALSE);
+	}
+
+	return (strspn(id, "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	    "abcdefghijklmnopqrstuvwxyz0123456789_-") == len);
+}
+
+/*
+ * Return TRUE if the entire sector contains either
+ * zeroes or ones.
+ */
+static BOOL
+dlfs_sector_blank(const dlfs_sec_buf_t *buf)
+{
+	static const char zero_sec[DLFS_SECTOR_SIZE] = { 0 };
+
+	return (memcmp(buf->buf, zero_sec, DLFS_SECTOR_SIZE) == 0 ||
+	    memcmp(buf->buf, dlfs_empty_sec, DLFS_SECTOR_SIZE) == 0);
+}
+
+/*
+ * Check whether the superblock can be safely written.
+ * Legacy PIC32 cards may have an empty superblock.
+ * In that case, verify the first inode instead.
+ *
+ * Returns: 0      - superblock may be written
+ *          EPERM  - unknown or unsupported media layout
+ *          EILSEQ - invalid checksum
+ *          ENODEV - media not available
+ *          EINVAL - invalid sector address
+ *          EIO    - sector read failed
+ */
+static int
+dlfs_check_sb_write(dlfs_sec_buf_t *buf)
+{
+	int err;
+
+	/*
+	 * Refuse to modify media containing a partition
+	 * table, boot sector or other data in sector zero.
+	 */
+	err = dlfs_read_sectors(0, buf, 1);
+	if (err != 0) {
+		return (err);
+	}
+
+	if (!dlfs_sector_blank(buf)) {
+		return (EPERM);
+	}
+
+	/* Read the existing superblock. */
+	err = dlfs_read_sectors(DLFS_SB_SECTOR, buf, 1);
+	if (err != 0) {
+		return (err);
+	}
+
+	/*
+	 * Accept a valid superblock of a supported version.
+	 */
+	if (memcmp(buf->sb.magic, DLFS_MAGIC_SB,
+	    DLFS_MAGIC_SIZE) == 0) {
+		if (buf->sb.version != DLFS_SB_VERSION) {
+			return (EPERM);
+		}
+
+		if (!dlfs_crc_valid(buf)) {
+			return (EILSEQ);
+		}
+
+		return (0);
+	}
+
+	/* Never overwrite an unrecognized sector. */
+	if (!dlfs_sector_blank(buf)) {
+		return (EPERM);
+	}
+
+	/*
+	 * Legacy DLFS cards have no superblock.
+	 * Verify the first inode before creating one.
+	 */
+	err = dlfs_read_sectors(DLFS_1STINODE_SECTOR, buf, 1);
+	if (err != 0) {
+		return (err);
+	}
+
+	if (memcmp(buf->inode.magic, DLFS_MAGIC_INODE,
+	    DLFS_MAGIC_SIZE) != 0) {
+		return (EPERM);
+	}
+
+	if (!dlfs_crc_valid(buf)) {
+		return (EILSEQ);
+	}
+
+	return (0);
 }
 
 /*
@@ -283,7 +415,10 @@ dlfs_clean_db_data(dlfs_db_t *db)
  * Attach media using the original PIC32 layout.
  * Legacy cards need not contain a valid superblock.
  *
- * Returns: 0      - media attached, filesystem format not verified
+ * A valid superblock provides the upload device ID.
+ * Missing or invalid metadata must not prevent logging.
+ *
+ * Returns: 0      - media attached
  *          ENODEV - media not available
  *          EIO    - sector read failed
  *          EINVAL - media too small
@@ -291,41 +426,44 @@ dlfs_clean_db_data(dlfs_db_t *db)
 static int
 dlfs_mount(void)
 {
+	dlfs_sb_t *sb;
 	int err;
 
 	dlfs_media_mounted = FALSE;
 
 	/* Media not available, do not proceed. */
 	if (!dlfs_media_ready) {
-		return ENODEV;
+		return (ENODEV);
 	}
 
 	/* Require space for the reserved area and one complete inode slot. */
-	 if (carmon_media_capacity() <
-	     DLFS_1STINODE_SECTOR + DLFS_SECS_PER_INODE) {
+	if (carmon_media_capacity() <
+	    DLFS_1STINODE_SECTOR + DLFS_SECS_PER_INODE) {
 		return (EINVAL);
 	}
 
-	/* Load super-block. */
+	/* Load superblock. */
 	err = dlfs_read_sector(DLFS_SB_SECTOR, &dlfs_read_file);
 	if (err != 0) {
 		return (err);
 	}
 
-	/* Validate super-block - magic number and CRC. */
-/* TODO
-	if (strncmp(dlfs_sb.magic, DLFS_MAGIC_SB, DLFS_MAGIC_SIZE) != 0) {
-		return EINVAL;
-	}
-*/
-	if (!dlfs_crc_valid(&dlfs_read_file.sbufp->sb)) {
-		return EINVAL;
-	} 
+	sb = &dlfs_read_file.sbufp->sb;
 
-	/* Media mounted - there is a valid dlfs filesystem. */
+	/*
+	 * Accept the device ID only if the superblock is valid.
+	 * Older cards without a superblock remain usable.
+	 */
+	if (memcmp(sb->magic, DLFS_MAGIC_SB, DLFS_MAGIC_SIZE) == 0 &&
+	    sb->version == DLFS_SB_VERSION &&
+	    dlfs_crc_valid(sb) && dlfs_device_id_valid(sb->device_id)) {
+		memcpy(dlfs_device_id, sb->device_id,
+		    sizeof (dlfs_device_id));
+	}
+
 	dlfs_media_mounted = TRUE;
 
-	return 0;
+	return (0);
 }
 
 /*
@@ -474,6 +612,7 @@ dlfs_init(void)
 	/* Assume backend storage is not available. */
 	dlfs_media_ready = FALSE;
 	dlfs_media_mounted = FALSE;
+	dlfs_device_id[0] = '\0';
 
 	/* Initialize file descriptor. */
 	dlfs_files[fd].sec = 0;
@@ -534,6 +673,70 @@ dlfs_init(void)
 }
 
 /*
+ * Return the device ID stored in the superblock.
+ * Return NULL if the device ID is unavailable.
+ */
+const char *
+dlfs_get_device_id(void)
+{
+	if (!dlfs_media_mounted || dlfs_device_id[0] == '\0') {
+		return (NULL);
+	}
+
+	return (dlfs_device_id);
+}
+
+/*
+ * Store the device ID in the superblock.
+ *
+ * Returns: 0      - success
+ *          EINVAL - invalid device ID or sector address
+ *          ENODEV - media not mounted
+ *          EPERM  - unknown or unsupported media layout
+ *          EILSEQ - invalid checksum
+ *          EIO    - sector read or write failed
+ */
+int
+dlfs_set_device_id(const char *id)
+{
+	dlfs_sec_buf_t buf;
+	dlfs_sb_t *sb = &buf.sb;
+	int err;
+
+	if (!dlfs_media_mounted) {
+		return (ENODEV);
+	}
+
+	if (!dlfs_device_id_valid(id)) {
+		return (EINVAL);
+	}
+
+	/* Make sure the superblock can be safely written. */
+	err = dlfs_check_sb_write(&buf);
+	if (err != 0) {
+		return (err);
+	}
+
+	/* Prepare the superblock. */
+	memset(sb, 0, sizeof (*sb));
+	dlfs_populate_magic(sb->magic, DLFS_MAGIC_SB);
+	sb->version = DLFS_SB_VERSION;
+	memcpy(sb->device_id, id, strlen(id) + 1);
+
+	/* Calculate CRC and write the complete superblock. */
+	err = dlfs_write_sector(DLFS_SB_SECTOR, sb, TRUE);
+	if (err != 0) {
+		return (err);
+	}
+
+	/* Update the cached ID only after a successful write. */
+	memcpy(dlfs_device_id, sb->device_id,
+	    sizeof (dlfs_device_id));
+
+	return (0);
+}
+
+/*
  * Formats media.
  * Called from task context with logging and flushing stopped.
  * Restart the application before using DLFS again.
@@ -550,6 +753,8 @@ int
 dlfs_format(void)
 {
 	static const unsigned char zero_sec[DLFS_SECTOR_SIZE] = { 0 };
+
+	dlfs_sb_t sb = { 0 };
 	int64_t yield_timer;
 	unsigned long long i;
 	int err;
@@ -585,6 +790,18 @@ dlfs_format(void)
 		}
 	}
 
+	/*
+	 * Discard the previous device ID before reusing inode
+	 * numbers. A newly formatted card requires a new ID.
+	 */
+	err = dlfs_write_sector(DLFS_SB_SECTOR,
+	    (void *)zero_sec, FALSE);
+	if (err != 0) {
+		return (err);
+	}
+
+	dlfs_device_id[0] = '\0';
+
 	for (i = 0; i < DLFS_GET_MAX_INODES; i++) {
 		unsigned long long inode_sec = DLFS_INODE2SEC(i);
 
@@ -609,7 +826,14 @@ dlfs_format(void)
 		}
 	}
 
-	return (0);
+	/*
+	 * Create a valid superblock with an empty device ID.
+	 * Publish it only after formatting has completed.
+	 */
+	dlfs_populate_magic(sb.magic, DLFS_MAGIC_SB);
+	sb.version = DLFS_SB_VERSION;
+
+	return (dlfs_write_sector(DLFS_SB_SECTOR, &sb, TRUE));
 }
 
 /*

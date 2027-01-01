@@ -75,12 +75,17 @@ static int mon_main_menu(unsigned char);
 /* Handler for SD card menu. */
 static int mon_sd_menu(unsigned char);
 
+#ifdef DLFS_MODULE
+static int mon_sd_id_menu(unsigned char);
+#endif
+
 /* state machine states */
 enum mon_st_menu_t {
 MON_ST_IDLE = 0,	/* machine is IDLE */
 MON_ST_ENTER,		/* enter diag mode */
 MON_ST_MAIN,		/* main menu */
-MON_ST_SD_CARD		/* SD card menu */
+MON_ST_SD_CARD,		/* SD card menu */
+MON_ST_SD_ID		/* upload device ID entry */
 } mon_st_menu;
 
 /* prompt */
@@ -132,6 +137,7 @@ MON_ST_SD_CARD		/* SD card menu */
     "[2] List of log files\n\r" \
     "[3] Display inode table\n\r" \
     "[4] Print IO statistics\n\r" \
+    "[5] Set upload device ID and restart\n\r" \
     "[C] Clear IO statistics\n\r" \
     "[9] Format SD card and restart\n\r" \
     "[0] Back\n\r" \
@@ -145,7 +151,10 @@ static mon_map_st2menu_t mon_st2menu_map[] = {
     {"", NULL},
     {"", NULL},
     {MON_DIAG_MAIN_MENU, mon_main_menu},
-    {MON_DIAG_SD_MENU, mon_sd_menu}
+    {MON_DIAG_SD_MENU, mon_sd_menu},
+#ifdef DLFS_MODULE
+    {"New device ID (1-64 chars, '-' to cancel)\r\n", mon_sd_id_menu},
+#endif
 };
 
 /* Read memory menu  - NOT USED for now*/
@@ -172,6 +181,12 @@ static int mon_old_speed;
 static int mon_st;
 /* diagnostic mode */
 static unsigned char mon_diag_mode;
+
+#ifdef DLFS_MODULE
+static char mon_id[DLFS_DEVICE_ID_SIZE];
+static size_t mon_id_len;
+static BOOL mon_id_bad;
+#endif
 
 /* private functions */
 
@@ -482,6 +497,93 @@ mon_main_menu(unsigned char ch)
 	return next_st;
 }
 
+#ifdef DLFS_MODULE
+/* Display the identifier cached by DLFS. */
+static void
+mon_sd_print_id(void)
+{
+	const char *id = dlfs_get_device_id();
+
+	mon_print_str("Device ID: ");
+	mon_print_str(id != NULL ? id : "(not set or unavailable)");
+	mon_print_str("\r\n");
+}
+
+/* Consume one character per call. Leave ID entry only at end of line. */
+static int
+mon_sd_id_menu(unsigned char ch)
+{
+	int err;
+
+	if (ch != '\r' && ch != '\n') {
+		/* Discard the rest of an invalid line, including menu keys. */
+		if (mon_id_bad) {
+			return (MON_ST_SD_ID);
+		}
+
+		if (ch == '\b' || ch == 0x7f) {
+			if (mon_id_len != 0) {
+				mon_id_len--;
+			}
+		} else if (ch < ' ' || ch > '~' ||
+		    mon_id_len >= sizeof (mon_id) - 1) {
+			mon_id_bad = TRUE;
+		} else {
+			mon_id[mon_id_len++] = ch;
+		}
+		return (MON_ST_SD_ID);
+	}
+
+	/* Ignore CR/LF following the menu selection. */
+	if (!mon_id_bad && mon_id_len == 0) {
+		return (MON_ST_SD_ID);
+	}
+
+	if (mon_print_str("\r\n") != 0) {
+		return (MON_ST_SD_ID);
+	}
+
+	if (mon_id_bad) {
+		mon_print_str("Invalid or too long device ID.\r\n");
+		return (MON_ST_SD_CARD);
+	}
+
+	mon_id[mon_id_len] = '\0';
+	if (strcmp(mon_id, "-") == 0) {
+		mon_print_str("Cancelled.\r\n");
+		return (MON_ST_SD_CARD);
+	}
+
+	/* DLFS validates the ID and checks the card before writing. */
+	err = dlfs_set_device_id(mon_id);
+	switch (err) {
+	case 0:
+		mon_print_str("Device ID saved. Restarting...\r\n");
+		vTaskDelay(pdMS_TO_TICKS(200));
+		carmon_request_restart();
+		return (MON_ST_SD_ID);
+
+	case EINVAL:
+		mon_print_str("Invalid device ID or sector address.\r\n");
+		break;
+	case ENODEV:
+		mon_print_str("SD card not mounted.\r\n");
+		break;
+	case EPERM:
+		mon_print_str("Unsupported card layout. Write refused.\r\n");
+		break;
+	case EILSEQ:
+		mon_print_str("Invalid DLFS checksum. Write refused.\r\n");
+		break;
+	default:
+		mon_print_str("SD card I/O error.\r\n");
+		break;
+	}
+
+	return (MON_ST_SD_CARD);
+}
+#endif /* DLFS_MODULE */
+
 /*
  * Handler for SD card submenu.
  *
@@ -677,6 +779,7 @@ mon_sd_menu(unsigned char ch)
 	/* Display status of log media. */
 	case '1':
 		dlfs_display_media_status(mon_print_str);
+		mon_sd_print_id();
 		break;
 
 	/* Display list of log files */
@@ -791,6 +894,14 @@ mon_sd_menu(unsigned char ch)
 		dlfs_display_kstat(mon_print_str);
 		break;
 
+	/* Enter a new device ID. */
+	case '5':
+		mon_sd_print_id();
+		mon_id_len = 0;
+		mon_id_bad = FALSE;
+		next_st = MON_ST_SD_ID;
+		break;
+
 	/* Clear IO statistics */
 	case 'C':
 		dlfs_kstat_clear();
@@ -871,7 +982,12 @@ mon_svc(void)
 		return 0;
 	}
 
-	mon_print_str("\n\r");
+	if (mon_st != MON_ST_SD_ID) {
+		if (ch == '\r' || ch == '\n') {
+			return (0);
+		}
+		mon_print_str("\r\n");
+	}
 
 	switch (mon_st) {
 	/* Machine idle. */
@@ -881,6 +997,11 @@ mon_svc(void)
 	default:
 		/* Handle current menu */
 		next = mon_st2menu_map[mon_st].h(ch);
+
+		/* Do not print a prompt after each character. */
+		if (mon_st == MON_ST_SD_ID && next == MON_ST_SD_ID) {
+			return (0);
+		}
 
 		switch (next) {
 		/* Leave diagnostic menu. */

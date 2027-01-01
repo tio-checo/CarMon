@@ -10,8 +10,11 @@
 #define	LOG_UPLOAD_BATCH_SIZE	32768
 
 /*
- * Initialize before any producer starts, from port_task() network startup.
- * Returns ESP_OK when started or disabled in menuconfig,
+ * Initialize HTTPS upload from port_task() after DLFS initialization.
+ * Obtain the upload device ID from the mounted SD card.
+ *
+ * Returns ESP_OK when started, disabled in menuconfig or when
+ * the SD card has no valid device ID,
  * ESP_ERR_INVALID_ARG for invalid configuration,
  * ESP_ERR_INVALID_STATE if already started, or ESP_ERR_NO_MEM.
  */

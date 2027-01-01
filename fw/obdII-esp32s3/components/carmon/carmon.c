@@ -1270,7 +1270,7 @@ cm_log_init(void)
 	int err;
 
 	/* Create new log file. */
-	err = dlfs_open("obd_log", O_CREAT);
+	err = dlfs_open("obd_log", DLFS_O_CREAT);
 	cm_log_available = (err == 0);
 
 	/* Report unavailable media or failure to open the log. */

@@ -57,10 +57,6 @@ menu "CarMon network"
             Stored in sdkconfig and compiled into the firmware.
             Do not commit the real token.
 
-    config CARMON_UPLOAD_DEVICE_ID
-        string "CSV upload device ID"
-        default "carmon-01"
-
     endif
 
     config CARMON_OTA_ENABLE

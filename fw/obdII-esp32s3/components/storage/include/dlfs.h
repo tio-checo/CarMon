@@ -17,7 +17,7 @@
 /*
  * Flag values accessible only to dlfs_open()
  */
-#define	O_CREAT		0x100	/* open with file create */
+#define	DLFS_O_CREAT		0x100	/* open with file create */
 
 /* size of device block */
 #define	DLFS_SECTOR_SIZE	512
@@ -48,6 +48,12 @@
 /* Unused data payload */
 #define	DLFS_DATA_UNUSED	((unsigned long)-1)
 
+/* Superblock version supporting upload device ID. */
+#define	DLFS_SB_VERSION		1
+
+/* Maximum device ID length including terminating NUL. */
+#define	DLFS_DEVICE_ID_SIZE	65
+
 /* number of cached sector buffers */
 #define	DLFS_BUF_CACHE_SIZE	32
 
@@ -57,7 +63,9 @@
 typedef struct {
 	char		magic[4];	/* 4b - superblock identifier */
 	unsigned long	version;	/* 4b - filesystem version */
-	char		dummy[502];
+	/* 65b - ID string - used as name of upload directory */
+	char		device_id[DLFS_DEVICE_ID_SIZE];
+	char		dummy[437];
 	unsigned short	crc;		/* 2b - checksum */
 } dlfs_sb_t;
 
@@ -79,6 +87,10 @@ typedef struct {
 
 _Static_assert(sizeof (dlfs_sb_t) == 512,
     "Invalid DLFS superblock size");
+_Static_assert(offsetof(dlfs_sb_t, device_id) == 8,
+    "Invalid DLFS device ID offset");
+_Static_assert(offsetof(dlfs_sb_t, crc) == 510,
+    "Invalid DLFS superblock CRC offset");
 _Static_assert(sizeof (dlfs_inode_t) == 512,
     "Invalid DLFS inode size");
 _Static_assert(sizeof (dlfs_db_t) == 512,
@@ -134,6 +146,24 @@ typedef struct {
 
 /* Initialization routine. */
 extern int dlfs_init(void);
+
+/*
+ * Return the device ID stored in the superblock.
+ * Return NULL if the device ID is unavailable.
+ */
+extern const char *dlfs_get_device_id(void);
+
+/*
+ * Store the device ID in the superblock.
+ *
+ * Returns: 0      - success
+ *          EINVAL - invalid device ID or sector address
+ *          ENODEV - media not mounted
+ *          EPERM  - unknown or unsupported media layout
+ *          EILSEQ - invalid checksum
+ *          EIO    - sector read or write failed
+ */
+extern int dlfs_set_device_id(const char *);
 
 /* Formats media; restart before using DLFS again. */
 extern int dlfs_format(void);
