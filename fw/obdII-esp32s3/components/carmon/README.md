@@ -32,8 +32,19 @@ mohou spustit těsně po sobě. Celý seznam zabere více period.
    aktualizuje údaje vozidla, indikaci DPF a předává data do [DLFS](../storage/README.md).
    Záznam nese čas příjmu i při zpoždění zápisu.
 
-Při opuštění autonomního režimu se dokončí rozpracovaný dotaz, zpracují se
-zbývající vzorky a uloží se i neúplný sektor logu. Před interaktivní prací
-s CAN vyčkej na dokončení změny režimu.
+## Změna ID při běžícím autoscanu
+
+Místní záznam potřebuje otevřený log v DLFS, platný čas a autonomní režim.
+`device_id` potřebuje až [HTTPS upload](../communication/README.md#https-upload).
+
+Před [nastavením ID přes TCP](../../README.md#id-karty-pro-https) nebo
+interaktivní prací s CAN přepni logger příkazem `<LC02>` do asistovaného
+režimu a počkej na `<LA>`. Při přechodu z autonomního režimu se dokončí
+rozpracovaný dotaz, zpracují se zbývající vzorky a `cm_log_sync()` uloží
+i neúplný sektor logu. Samotné `<Dt>` tento přechod neprovede.
+
+Po úspěšném nastavení ID se logger restartuje v autonomním režimu.
+Pokud změnu zrušíš, ukonči diagnostiku a pošli `<LC01>` pro obnovení
+autoscanu.
 
 [Hlavní README](../../README.md)

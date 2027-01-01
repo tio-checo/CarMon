@@ -1,6 +1,6 @@
 # CarMon
 
-CarMon is a custom vehicle monitoring and data logging project combining OBD-II interface hardware, embedded firmware, desktop utilities, and an Android application. The existing PIC32 implementation collects engine and vehicle measurements, records them for later analysis, and provides tools for viewing live data and investigating vehicle diagnostics. An **ESP32-S3 hardware version is under development**, with its gEDA schematic and PCB layout now included in this repository.
+CarMon is a custom vehicle monitoring and data logging project combining OBD-II interface hardware, embedded firmware, desktop utilities, and an Android application. The PIC32 and [ESP32-S3](#esp32-s3-version) loggers record engine and vehicle measurements on microSD cards. The ESP32-S3 firmware also supports TCP diagnostics and optional HTTPS uploads over Wi-Fi.
 
 The source includes standard OBD measurements and Toyota diesel-specific definitions for the **1AD-FTV** and **2AD-FTV** engines, including injector feedback, exhaust gas temperatures, and diesel particulate filter (DPF) measurements. Vehicle-specific PID definitions and CAN mappings need to be checked before using the project with another engine or ECU.
 
@@ -16,7 +16,7 @@ The [CarMon wiki](https://github.com/tio-checo/CarMon/wiki) provides a documenta
 - Provides desktop tools to extract recorded sessions, convert raw ECU values into physical quantities, and plot measurements.
 - Includes an Android Bluetooth application with a dashboard, logging settings, supported PID inspection, freeze-frame data, and diagnostic trouble code screens.
 
-This repository contains several generations and related parts of the project. The features above describe the PIC32 implementation; the main OBD firmware Makefile targets the **Microchip PIC32MX795F512H**. ESP32-S3 firmware is not yet included. The desktop and Android applications include legacy dependencies; the repository does not provide a single installer or an automated end-to-end setup.
+The features above describe the PIC32 implementation. Its Makefile targets the **Microchip PIC32MX795F512H**. For the ESP32-S3 build and setup instructions, see the [ESP-IDF firmware guide](fw/obdII-esp32s3/README.md). The desktop and Android applications include legacy dependencies.
 
 ## System overview
 
@@ -43,6 +43,8 @@ Host communication uses the project's custom converter protocol. The included ap
 | Path | Contents |
 | --- | --- |
 | [`fw/obdII/`](fw/obdII/) | Main PIC32 OBD interface and CarMon firmware, hardware profile, and Makefile. |
+| [`fw/obdII-esp32s3/`](fw/obdII-esp32s3/) | ESP-IDF logger firmware, TCP diagnostics and DLFS log upload. |
+| [`www/carmon/`](www/carmon/) | PHP endpoints for uploading, listing and downloading logs and serving firmware updates. |
 | [`fw/common/`](fw/common/) | Shared services and drivers: OBD, CAN, KWP2000, logging, DLFS, GPS, Bluetooth, USB, LCD, EEPROM, and RTC. Includes startup code, linker scripts, and vendor support code. |
 | [`fw/bootloader/`](fw/bootloader/) | PIC32 bootloader with separate Bluetooth UART and KWP UART build configurations. |
 | [`fw/mb/`](fw/mb/) | Assembly firmware for the motherboard controller. |
@@ -62,7 +64,7 @@ git clone https://github.com/tio-checo/CarMon.git
 cd CarMon
 ```
 
-For offline analysis, start with the desktop tools below. The firmware build and recording workflow documented here apply to the PIC32 version. To build a PIC32 device, first review the hardware revision, its firmware hardware profile, the enabled modules in the Makefile, and the vehicle-specific measurement definitions. For the ESP32-S3 hardware, see [ESP32-S3 version](#esp32-s3-version).
+For offline analysis, start with the desktop tools below. The firmware build and recording workflow documented here apply to the PIC32 version. To build a PIC32 device, first review the hardware revision, its firmware hardware profile, the enabled modules in the Makefile, and the vehicle-specific measurement definitions. For the ESP32-S3 hardware and firmware, see [ESP32-S3 version](#esp32-s3-version).
 
 ### Convert and plot recorded data
 
@@ -144,12 +146,14 @@ CarMon's schematics and PCB layouts use custom symbols and footprints maintained
 
 ### ESP32-S3 version
 
-The next hardware version of the CarMon OBD logger is being developed around the ESP32-S3. Its published design files are in [`hw/elektro/obdII_conv_esp32s3/`](hw/elektro/obdII_conv_esp32s3/):
+The ESP32-S3 board design is in [`hw/elektro/obdII_conv_esp32s3/`](hw/elektro/obdII_conv_esp32s3/).
 
 - [gEDA schematic](hw/elektro/obdII_conv_esp32s3/obdII_conv_esp32s3-1.sch)
 - [PCB layout](hw/elektro/obdII_conv_esp32s3/obdII_conv_esp32s3-1.pcb)
 
-Open these with tools supporting the gEDA schematic and PCB file formats, using the symbols and footprints from [gaf](https://github.com/tio-checo/gaf). This is hardware development work; ESP32-S3 firmware and a complete setup procedure are not yet included, and the PIC32 firmware cannot be flashed directly onto this board. The published files do not establish that the hardware has been assembled or tested.
+Open these files with tools supporting the gEDA schematic and PCB formats, using the symbols and footprints from [gaf](https://github.com/tio-checo/gaf).
+
+For HTTPS uploads, enable **Upload CSV logs over HTTPS** in `idf.py menuconfig` and configure the [server URLs and token](fw/obdII-esp32s3/components/communication/README.md#https-upload). Use [TCP diagnostics](fw/obdII-esp32s3/README.md#id-karty-pro-https) to save a unique `device_id` in each card's DLFS superblock. The logger reads the ID at startup and uploads to `data/<device_id>/`. Swapping configured cards requires no firmware rebuild. Local logging also works without an ID.
 
 ### Measurement definitions
 

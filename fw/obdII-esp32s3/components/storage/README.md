@@ -6,6 +6,25 @@ a [ovladač SDMMC](../devices/sd.c). Logy se na kartě neukládají jako
 soubory ve FAT. Pro export CSV na počítači slouží
 [dlfsdump](../../../../sw/app/dlfs/Makefile).
 
+## Identifikátor karty
+
+Hodnota `device_id` určuje cílový adresář pro
+[HTTPS upload](../communication/README.md#https-upload).
+Ukládá se do [superbloku DLFS](include/dlfs.h) v sektoru 2048. Má 1 až 64
+znaků ASCII. Prvním znakem musí být písmeno nebo číslice, na dalších
+pozicích jsou povolené také `-` a `_`. Příkladem je `rav4-sd7`.
+
+- **Používaná karta** si ID uchovává i po přenesení do jiného loggeru.
+  Pokud už má logy na serveru, při prvním nastavení použij přesně název
+  dosavadního adresáře. Pro doplnění ID není potřeba kartu formátovat.
+- **Nová nebo přeformátovaná karta** potřebuje vlastní, dosud nepoužité ID.
+  `dlfs_format()` vytvoří superblok s prázdným ID. Čísla I-nodů začínají
+  znovu od nuly, takže staré ID by mohlo navázat na pozici jiného logu.
+
+Při připojení karty DLFS ověří značku `DFSS`, verzi 1, CRC a formát ID.
+`dlfs_get_device_id()` vrací ověřený řetězec z RAM, jinak `NULL`.
+Chybějící ID samo o sobě nebrání místnímu záznamu na funkční kartu DLFS.
+
 ## Zápis a čtení
 
 Každý log začíná I-nodem. Následující datové sektory (D-nody) nesou každý
@@ -26,20 +45,28 @@ Záznam GPS se ukládá až po zahájení záznamu OBD.
 
 ## Diagnostika
 
-Přes TCP zadej `<Dt>` a poté `1` pro nabídku SD karty.
+Před změnou ID pošli přes TCP `<LC02>` a počkej na potvrzení `<LA>`.
+Pak zadej `<Dt>` a zvol `1` pro nabídku SD karty.
 
 | Klávesa | Operace |
 | --- | --- |
-| `1` | Informace o médiu |
+| `1` | Informace o médiu a aktuální `Device ID` |
 | `2` | Seznam logů |
 | `3` | Tabulka I-nodů |
 | `4` | Statistiky I/O |
+| `5` | Nastavení `device_id` a restart po úspěšném zápisu |
 | `C` | Vynulování statistik |
+| `9` | **Formátování bez potvrzení, smazání logů i ID a restart** |
 | `0` | Návrat do hlavního menu |
 
-**Klávesa `9` okamžitě spustí formátování DLFS bez dalšího potvrzení.**
-Předem zálohuj data. Po pokusu o formátování se logger restartuje.
-Při zapnutém uploadu změň identifikátor zařízení před opětovným použitím
-čísel I-nodů.
+Volba `5` zobrazí současnou hodnotu a vyzve k zadání nové. Pokud ID chybí,
+uvidíš `Device ID: (not set or unavailable)`. Nové ID potvrď Enterem.
+Samotná pomlčka a Enter zadání zruší. Při chybě se vrátíš do nabídky SD karty.
+
+`dlfs_set_device_id()` před zápisem vyžaduje prázdný sektor 0 a platný
+superblok. U starší karty s prázdným sektorem 2048 ověří značku `DFSI`
+a CRC prvního I-nodu v sektoru 4096. Za prázdný se považuje sektor
+vyplněný výhradně `0x00` nebo výhradně `0xFF`. Při hlášce
+`Write refused.` nejprve ověř rozložení karty a zálohuj data.
 
 [Hlavní README](../../README.md)

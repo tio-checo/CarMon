@@ -25,6 +25,20 @@ Chyby jednotlivých zařízení EEPROM a RTC nastaví `CM_ERR_EEPROM` nebo
 Přímé příkazy `Pi` a `PI` pro přístup na I²C nejsou podporované.
 [utils.c](utils.c) počítá CRC softwarově.
 
+## Inicializace uploadu
+
+V [`port_task()`](../../main/app_main.c) proběhne `carmon_app_init()`
+před [`network_init()`](../../main/network.c). Díky tomu už při volání
+`log_upload_init()` zná [DLFS](../storage/README.md#identifikátor-karty)
+výsledek načtení superbloku. Při povoleném uploadu si `log_upload_init()`
+zkopíruje platné `device_id` ještě před spuštěním HTTPS úlohy na CPU0.
+Přístup ke kartě zůstává v `port_task()` na CPU1.
+
+Pokud `dlfs_get_device_id()` vrátí `NULL`, inicializace uploadu skončí
+s `ESP_OK` bez vytvoření úlohy. Wi-Fi a TCP diagnostika se dál spustí,
+takže lze [nastavit ID](../../README.md#id-karty-pro-https) i na kartě,
+která ho dosud nemá.
+
 ## Časování
 
 V [helpers.h](include/helpers.h) ukládá `esp_timer_set()` okamžik expirace

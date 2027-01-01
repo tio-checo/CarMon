@@ -36,6 +36,12 @@ zkontrolovat klávesou `g` v diagnostice.
 Používá čtyřbitové SDMMC. CLK je na GPIO14, CMD na GPIO21 a datové vodiče
 D0 až D3 postupně na GPIO13, GPIO12, GPIO48 a GPIO47.
 
+Identifikátor `device_id` pro HTTPS je uložený v superbloku každé karty.
+Před výměnou logger vypni. Po zapnutí načte ID vložené karty, takže můžeš
+střídat karty bez změny firmwaru. Aktuální hodnotu zjistíš přes TCP
+volbou `<Dt>` → `1` → `1`. Chybějící ID samo o sobě nevyvolá červenou
+signalizaci chyby SD. Viz [nastavení ID karty](../../README.md#id-karty-pro-https).
+
 ## Signalizace LED
 
 Úloha [hb_task()](heartbeat.c) na CPU1 každých 10 ms vyhodnotí stav LED

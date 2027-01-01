@@ -26,9 +26,15 @@ USB Serial/JTAG slouží k nahrávání a sledování konzole. Monitor ukončí�
 kombinací `Ctrl+]`.
 
 V nabídce **CarMon network** nastav SSID a heslo primární sítě. Záložní síť
-a HTTPS upload jsou volitelné. Bez platné konfigurace Wi-Fi může logger
-pracovat lokálně. Hesla a token se ukládají do `sdkconfig` a jsou součástí
-firmwaru. Soubory s přístupovými údaji nepublikuj.
+je volitelná. Pro [odesílání logů](components/communication/README.md#https-upload)
+zapni **Upload CSV logs over HTTPS**. Vyplň obě HTTPS adresy
+(`upload.php`, `progress.php`) a společný token. Hesla a token se ukládají
+do `sdkconfig` a jsou součástí firmwaru. Soubory s přístupovými údaji
+nepublikuj.
+
+Nastavení [ID karty](#id-karty-pro-https) se přesunulo z `menuconfig`
+do TCP diagnostiky. Bez Wi-Fi nebo platného `device_id` může logger dál
+zapisovat lokálně.
 
 ## První spuštění
 
@@ -52,12 +58,44 @@ jednoho klienta a příkazy přenáší bez šifrování a autentizace.
 | `<PC00>` | Vypnutí CRC protokolu, potvrzení `<PA>` |
 | `<Pd>` | Systémový čas v UTC včetně milisekund, i když ještě není platný |
 | `<Pe01>` | Hodnota parametru periody autoscanu v EEPROM |
+| `<LC02>` | Přechod do asistovaného režimu a dokončení zápisu logu |
+| `<LC01>` | Návrat do autonomního režimu |
 | `<Dt>` | Vstup do textového diagnostického menu přes TCP |
 
 V menu použij `e` pro EEPROM, `r` pro RTC, `g` pro GPS a `1` pro SD kartu.
 Klávesou `0` se vrátíš o úroveň výš nebo ukončíš diagnostiku. Pro běžný
 provoz diagnostiku ukonči. Po dobu jejího běhu je část služeb včetně
-pravidelného zápisu na SD pozastavená.
+pravidelného zápisu na SD a přípravy dávek pro upload pozastavená.
+
+## ID karty pro HTTPS
+
+Logger ukládá `device_id` do superbloku DLFS na microSD. Server rozlišuje
+logy podle ID karty a čísla I-nodu.
+
+- **Karta s logy na serveru** má používat původní ID. Pokud už máš logy
+  v `data/rav4-sd7/`, zadej přesně `rav4-sd7`. Kartu kvůli tomu neformátuj.
+- **Nové nebo přeformátované kartě** přiděl dosud nepoužité ID, například
+  `rav4-sd8`.
+
+1. Přes TCP pošli `<LC02>` a počkej na `<LA>`. Logger zastaví autoscan
+   a uloží i poslední rozpracovaný sektor.
+2. Pošli `<Dt>`, zvol `1` pro SD kartu a znovu `1` pro stav média.
+   Zkontroluj řádek `Device ID`. Pokud ID souhlasí, přejdi rovnou
+   k ukončení diagnostiky.
+3. Pro nastavení zvol v nabídce SD karty `5`. Zadej samotné ID bez uvozovek
+   a stiskni Enter. Pro zrušení napiš samotnou pomlčku `-` a stiskni Enter.
+   **Volba `9` okamžitě spustí formátování a smaže logy.**
+4. Po hlášce `Device ID saved. Restarting...` se TCP spojení ukončí.
+   Logger po restartu sám přejde do autonomního režimu. Při zapnutém
+   uploadu ověř v USB konzoli například `log_upload: Device ID: rav4-sd7`.
+
+Pokud jsi ID neměnil, z nabídky SD karty se vrať pomocí `0`, dalším `0`
+ukonči diagnostiku a pošli `<LC01>` pro obnovení autoscanu.
+
+Karty vyměňuj při vypnutém loggeru. Při příštím startu si logger přečte
+ID vložené karty. Firmware kvůli výměně nemusíš překládat ani nahrávat.
+Viz také [pravidla pro ID](components/storage/README.md#identifikátor-karty)
+a [kontrolu uploadu](components/communication/README.md#kontrola-uploadu).
 
 ## Uspořádání firmwaru
 
@@ -70,6 +108,7 @@ jednotlivých služeb se k této prodlevě přičítá.
 | --- | --- |
 | `port_task()` | Zpracování příkazů, režimy loggeru, GPS, LCD a přístup k DLFS |
 | `tcp_task()` | Obsluha socketů na CPU0 a přenos bajtů přes dvě neblokující FIFO |
+| `log_upload_task()` | Dotazy na potvrzenou pozici a odesílání CSV dávek přes HTTPS na CPU0 |
 | `obd_autoscan_task()` | V autonomním režimu čte PIDy a předává vzorky do fronty |
 | `hb_task()` | Řídí D1 a vnější dvoubarevnou LED |
 
