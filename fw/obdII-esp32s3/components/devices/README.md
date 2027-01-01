@@ -21,9 +21,24 @@ a registry RTC klávesou `r`.
 PCF8563 poskytuje při startu čas v UTC. Neplatný čas sám o sobě nevyvolá
 `CM_ERR_RTC`. Pokud hodiny ještě nejsou nastavené, lze použít GPS nebo NTP.
 
-LCD přijímá framebuffer s jasem podle osvětlení měřeného MAX44009.
-`port_task()` volá `lcdterm_svc()` pouze při dostupné ECU. Po výpadku ECU
-nebo zastavení autoscanu se aktualizace pozastaví.
+### LCD terminál a čidlo okolního osvětlení (ALS)
+
+Napájení terminálu se zapíná při provozu na sběrnici CAN. Když autoscan
+pasivně čeká na ECU, stačí k povolení obsluhy LCD a ALS standardní datový
+rámec s ID `0x2C0–0x2CF`. Displej tak může fungovat ještě před první
+odpovědí ECU.
+
+Každý takový probouzecí rámec i každé úspěšné načtení PIDu obnoví
+třísekundový časovač v [obd.c](../carmon/obd.c). Po uplynutí této doby
+bez dalšího rámce nebo úspěšného čtení PIDu vrátí `obd_can_active()`
+hodnotu `FALSE` a [port_task()](../../main/app_main.c) přestane volat
+[lcdterm_svc()](lcd_term.c). Obsluha se pozastaví také při zastavení
+autoscanu a po dobu diagnostického režimu.
+
+První aktualizace proběhne nejdříve dvě sekundy po inicializaci ovladače.
+Při aktivní obsluze čte logger přibližně jednou za sekundu hodnotu
+z MAX44009 a posílá terminálu obsah displeje spolu s vypočteným jasem
+podsvícení.
 
 ## GPS a microSD
 
