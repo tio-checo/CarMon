@@ -45,7 +45,8 @@ Záznam GPS se ukládá až po zahájení záznamu OBD.
 
 ## Diagnostika
 
-Před změnou ID pošli přes TCP `<LC02>` a počkej na potvrzení `<LA>`.
+Před změnou ID nebo formátováním pošli přes TCP `<LC02>` a počkej na
+potvrzení `<LA>`.
 Pak zadej `<Dt>` a zvol `1` pro nabídku SD karty.
 
 | Klávesa | Operace |
@@ -56,7 +57,7 @@ Pak zadej `<Dt>` a zvol `1` pro nabídku SD karty.
 | `4` | Statistiky I/O |
 | `5` | Nastavení `device_id` a restart po úspěšném zápisu |
 | `C` | Vynulování statistik |
-| `9` | **Formátování bez potvrzení, smazání logů i ID a restart** |
+| `9` | Výzva k potvrzení formátování karty |
 | `0` | Návrat do hlavního menu |
 
 Volba `5` zobrazí současnou hodnotu a vyzve k zadání nové. Pokud ID chybí,
@@ -68,5 +69,21 @@ superblok. U starší karty s prázdným sektorem 2048 ověří značku `DFSI`
 a CRC prvního I-nodu v sektoru 4096. Za prázdný se považuje sektor
 vyplněný výhradně `0x00` nebo výhradně `0xFF`. Při hlášce
 `Write refused.` nejprve ověř rozložení karty a zálohuj data.
+
+## Formátování karty
+
+V nabídce SD karty stiskni `9` bez Enteru. Zkontroluj zobrazené
+`Device ID`. **Formátování smaže všechny logy na kartě i její ID.**
+
+- Pro potvrzení napiš přesně `FORMAT` velkými písmeny a stiskni Enter.
+- Samotný Enter nebo jiný text ukončený Enterem akci zruší a vrátí tě
+  do nabídky SD karty.
+
+Na USB konzoli se po potvrzení zobrazí `Formatting SD card` a za každých
+1024 dokončených I-nodů přibude jedna tečka. Řádek končí slovem `done`
+při úspěchu nebo `failed` při chybě. TCP diagnostika vypíše také případný
+chybový kód. Logger se restartuje
+i při chybě zápisu, protože část karty už může být přepsaná.
+Po úspěšném formátování nastav volbou `5` nové, dosud nepoužité ID.
 
 [Hlavní README](../../README.md)

@@ -84,7 +84,9 @@ logy podle ID karty a čísla I-nodu.
    k ukončení diagnostiky.
 3. Pro nastavení zvol v nabídce SD karty `5`. Zadej samotné ID bez uvozovek
    a stiskni Enter. Pro zrušení napiš samotnou pomlčku `-` a stiskni Enter.
-   **Volba `9` okamžitě spustí formátování a smaže logy.**
+   Volba `9` zobrazí výzvu k [formátování karty](components/storage/README.md#formátování-karty).
+   Samotný Enter akci zruší. **Zadáním `FORMAT` a stisknutím Enter
+   smažeš všechny logy na kartě i její ID.**
 4. Po hlášce `Device ID saved. Restarting...` se TCP spojení ukončí.
    Logger po restartu sám přejde do autonomního režimu. Při zapnutém
    uploadu ověř v USB konzoli například `log_upload: Device ID: rav4-sd7`.

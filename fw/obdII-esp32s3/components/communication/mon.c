@@ -34,6 +34,7 @@
 #include <string.h>
 #include <sys/time.h>
 #include <time.h>
+#include <unistd.h>
 
 #ifdef DLFS_MODULE
 #include "dlfs.h"
@@ -77,6 +78,7 @@ static int mon_sd_menu(unsigned char);
 
 #ifdef DLFS_MODULE
 static int mon_sd_id_menu(unsigned char);
+static int mon_sd_format_menu(unsigned char);
 #endif
 
 /* state machine states */
@@ -85,7 +87,8 @@ MON_ST_IDLE = 0,	/* machine is IDLE */
 MON_ST_ENTER,		/* enter diag mode */
 MON_ST_MAIN,		/* main menu */
 MON_ST_SD_CARD,		/* SD card menu */
-MON_ST_SD_ID		/* upload device ID entry */
+MON_ST_SD_ID,		/* upload device ID entry */
+MON_ST_SD_FORMAT	/* SD card format confirmation */
 } mon_st_menu;
 
 /* prompt */
@@ -146,6 +149,12 @@ MON_ST_SD_ID		/* upload device ID entry */
 #error "No monitor menu defined for SD card."
 #endif
 
+#ifdef DLFS_MODULE
+#define	MON_DIAG_SD_FORMAT_MENU \
+    "WARNING: Formatting will erase all logs on the SD card!\r\n" \
+    "Type FORMAT to confirm or press Enter to cancel.\r\n"
+#endif
+
 /* Association between state, menu and handler */
 static mon_map_st2menu_t mon_st2menu_map[] = {
     {"", NULL},
@@ -154,6 +163,7 @@ static mon_map_st2menu_t mon_st2menu_map[] = {
     {MON_DIAG_SD_MENU, mon_sd_menu},
 #ifdef DLFS_MODULE
     {"New device ID (1-64 chars, '-' to cancel)\r\n", mon_sd_id_menu},
+    {MON_DIAG_SD_FORMAT_MENU, mon_sd_format_menu},
 #endif
 };
 
@@ -186,6 +196,10 @@ static unsigned char mon_diag_mode;
 static char mon_id[DLFS_DEVICE_ID_SIZE];
 static size_t mon_id_len;
 static BOOL mon_id_bad;
+
+/* SD card format confirmation. */
+static size_t mon_format_pos;
+static BOOL mon_format_bad;
 #endif
 
 /* private functions */
@@ -582,6 +596,79 @@ mon_sd_id_menu(unsigned char ch)
 
 	return (MON_ST_SD_CARD);
 }
+
+/*
+ * Confirm SD card formatting.
+ *
+ * Require an exact, case-sensitive match of the confirmation
+ * string followed by Enter. Discard the remainder of an invalid
+ * line so that it cannot be interpreted as menu commands.
+ */
+static int
+mon_sd_format_menu(unsigned char ch)
+{
+	static const char confirm[] = "FORMAT";
+	char str[81];
+	int err;
+
+	if (ch != '\r' && ch != '\n') {
+		if (mon_format_bad) {
+			return (MON_ST_SD_FORMAT);
+		}
+
+		/* Check the next character of the confirmation string. */
+		if (mon_format_pos >= sizeof (confirm) - 1 ||
+		    ch != confirm[mon_format_pos]) {
+			mon_format_bad = TRUE;
+		} else {
+			mon_format_pos++;
+		}
+
+		return (MON_ST_SD_FORMAT);
+	}
+
+	/* Only the complete confirmation string is accepted. */
+	if (mon_format_bad ||
+	    mon_format_pos != sizeof (confirm) - 1) {
+		mon_print_str("\r\nFormatting cancelled.\r\n");
+		return (MON_ST_SD_CARD);
+	}
+
+	/* Do not proceed if communication with the master failed. */
+	if (mon_print_str("\r\nFormatting media, "
+	    "see console for progress...") != 0) {
+		return (MON_ST_SD_CARD);
+	}
+
+	/* DLFS prints progress dots on the USB console. */
+	(void)fputs("Formatting SD card ", stdout);
+	(void)fflush(stdout);
+	/* Flush the USB Serial/JTAG FIFO without a newline. */
+	(void)fsync(fileno(stdout));
+	err = dlfs_format();
+	(void)puts(err == 0 ? " done.\n" : " failed.\n");
+
+	if (err != 0) {
+		snprintf(str, sizeof (str),
+		    "failed with err %d\r\n", err);
+		mon_print_str(str);
+	} else {
+		mon_print_str("done.\r\n");
+	}
+
+	/*
+	 * Formatting invalidates the open log and pending buffers.
+	 * Restart even after an error, since some sectors may
+	 * already have been erased.
+	 */
+	mon_print_str("Restarting...\r\n");
+
+	/* Allow the TCP task to transmit the result. */
+	vTaskDelay(pdMS_TO_TICKS(200));
+	carmon_request_restart();
+
+	return (MON_ST_SD_FORMAT);
+}
 #endif /* DLFS_MODULE */
 
 /*
@@ -907,34 +994,14 @@ mon_sd_menu(unsigned char ch)
 		dlfs_kstat_clear();
 		break;
 
-	/* Format SD card and restart to discard the old log state. */
-	case '9': {
-		int err;
-
-		mon_print_str("\r\nFormatting media... ");
-
-		err = dlfs_format();
-		if (err != 0) {
-			snprintf(str, sizeof (str),
-			    "failed with err %d\r\n", err);
-			mon_print_str(str);
-		} else {
-			mon_print_str("done.\r\n");
-		}
-
-		/*
-		 * Formatting invalidates the open log and pending buffers.
-		 * Restart even after an error, since some sectors may
-		 * already have been erased.
-		 */
-		mon_print_str("Restarting...\r\n");
-
-		/* Allow the TCP task to transmit the result. */
-		vTaskDelay(pdMS_TO_TICKS(200));
-		carmon_request_restart();
-
+	/* Request confirmation before formatting the SD card. */
+	case '9':
+		mon_sd_print_id();
+		mon_format_pos = 0;
+		mon_format_bad = FALSE;
+		next_st = MON_ST_SD_FORMAT;
 		break;
-	}
+
 #else
 #error "No monitor menu defined for SD card."
 #endif
@@ -982,7 +1049,7 @@ mon_svc(void)
 		return 0;
 	}
 
-	if (mon_st != MON_ST_SD_ID) {
+	if (mon_st != MON_ST_SD_ID && mon_st != MON_ST_SD_FORMAT) {
 		if (ch == '\r' || ch == '\n') {
 			return (0);
 		}
@@ -999,7 +1066,8 @@ mon_svc(void)
 		next = mon_st2menu_map[mon_st].h(ch);
 
 		/* Do not print a prompt after each character. */
-		if (mon_st == MON_ST_SD_ID && next == MON_ST_SD_ID) {
+		if ((mon_st == MON_ST_SD_ID || mon_st == MON_ST_SD_FORMAT) &&
+		    next == mon_st) {
 			return (0);
 		}
 

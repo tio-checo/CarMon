@@ -78,8 +78,10 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 /* constants */
+#define	DLFS_FORMAT_PROGRESS_INTERVAL	1024	/* Inodes per dot */
 
 /* macros */
 
@@ -814,6 +816,14 @@ dlfs_format(void)
 		if (dlfs_write_sector(inode_sec + 1, (void *)dlfs_empty_sec,
 		    FALSE) != 0) {
 			return (EIO);
+		}
+
+		/* Report progress only after both sectors are written. */
+		if ((i + 1) % DLFS_FORMAT_PROGRESS_INTERVAL == 0) {
+			(void)putchar('.');
+			(void)fflush(stdout);
+			/* Flush the USB Serial/JTAG FIFO without a newline. */
+			(void)fsync(fileno(stdout));
 		}
 
 		/*
